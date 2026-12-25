@@ -21,7 +21,7 @@ from pydantic import BaseModel
 from . import memory_tools as mem
 from .pages import LOGIN_HTML
 
-from .util import atomic_write
+from .util import atomic_write, local_now
 
 ROOT = Path(__file__).resolve().parent.parent
 HISTORY_FILE = ROOT / "data" / "chat_history.json"
@@ -163,7 +163,7 @@ def _battery():
 @router.get("/api/dashboard/local")
 def dash_local():
     db = mem._load()
-    now = datetime.now().strftime("%Y-%m-%d %H:%M")
+    now = local_now().strftime("%Y-%m-%d %H:%M")
     todos = [{"i": i, **t} for i, t in enumerate(db.get("todos", []))]
     notes = [{"i": i, **n} for i, n in enumerate(db.get("notes", []))][-12:][::-1]
     reminders = sorted([r for r in db.get("reminders", []) if not r.get("fired")], key=lambda r: r["due"])

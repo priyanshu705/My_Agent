@@ -14,7 +14,7 @@ load_dotenv(ROOT / ".env")
 from fastapi import FastAPI, HTTPException, Request  # noqa: E402
 from fastapi.responses import JSONResponse  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
-from fastapi.responses import HTMLResponse, Response  # noqa: E402
+from fastapi.responses import HTMLResponse, Response, StreamingResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
@@ -28,7 +28,7 @@ app = FastAPI(title="My_Agent")
 SESSION_ID = r"^[A-Za-z0-9_-]{1,64}$"
 _limiter = RateLimiter()
 # path -> (max requests per minute for remote clients, for the PC itself)
-_LIMITS = {"/api/chat": (20, 60), "/api/confirm": (30, 60), "/api/tts": (20, 60), "/api/reset": (20, 60)}
+_LIMITS = {"/api/chat": (20, 60), "/api/chat/stream": (20, 60), "/api/confirm/stream": (30, 60), "/api/confirm": (30, 60), "/api/tts": (20, 60), "/api/reset": (20, 60)}
 
 
 @app.middleware("http")
@@ -153,7 +153,7 @@ def model_name() -> str:
 
 def integration_flags() -> dict:
     """Non-secret on/off state of optional features, for the Integrations screen."""
-    from . import windows_mcp
+    from . import gemini_cli, windows_mcp
     return {
         "gemini_key": bool(os.getenv("GEMINI_API_KEY")) and os.getenv("GEMINI_API_KEY") != "paste_your_key_here",
         "llm_router": bool(os.getenv("LLM_ROUTER_URL") and os.getenv("LLM_ROUTER_KEY")),
@@ -163,6 +163,7 @@ def integration_flags() -> dict:
         "wake_engine_enabled": wakeword.enabled(),
         "wake_engine_running": bool(wakeword.status().get("running")),
         "wake_engine_error": wakeword.status().get("error", ""),
+        "gemini_cli": gemini_cli.status(),
     }
 
 
@@ -207,23 +208,43 @@ class TtsIn(BaseModel):
     speed: float = Field(default=1.0, ge=0.5, le=2.0)
 
 
+_tts_cache: dict = {}
+_tts_lock = threading.Lock()
+TTS_CACHE_ITEMS = 60  # short phrases repeat a lot ("Yes, I'm listening.", confirmations): answer those instantly
+
+
 @app.post("/api/tts")
 def tts(body: TtsIn):
     """Speech from the voice chosen under Integrations: Gemini, edge-tts or the offline Kokoro Hindi model.
-    A 503 answer makes the web UI use the browser's own voice."""
+    The text is first rewritten for speaking (rupees, percent, dates, no URLs). A 503 answer makes the web UI use the
+    browser's own voice."""
+    from .speech_text import for_speech
     engine = setup_api.current_engine()
+    text = for_speech(body.text)
+    key = (engine, body.voice, round(body.speed, 2), text)
+    with _tts_lock:
+        hit = _tts_cache.pop(key, None)
+        if hit:
+            _tts_cache[key] = hit  # most recently used goes last
+            return Response(hit[0], media_type=hit[1])
     try:
         if engine == "gemini":
-            return Response(tts_gemini.synthesize(body.text, body.voice), media_type="audio/wav")
-        if engine == "edge":
-            return Response(tts_edge.synthesize(body.text, body.voice), media_type="audio/mpeg")
-        if engine == "browser":
+            audio, mime = tts_gemini.synthesize(text, body.voice), "audio/wav"
+        elif engine == "edge":
+            audio, mime = tts_edge.synthesize(text, body.voice), "audio/mpeg"
+        elif engine == "browser":
             raise RuntimeError("The browser voice is selected.")
-        if os.getenv("VOICE_ENGINE", "").strip().lower() == "kokoro":
-            os.environ["KOKORO_TTS"] = "1"
-        return Response(tts_local.synthesize(body.text, body.voice, body.speed), media_type="audio/wav")
+        else:
+            if os.getenv("VOICE_ENGINE", "").strip().lower() == "kokoro":
+                os.environ["KOKORO_TTS"] = "1"
+            audio, mime = tts_local.synthesize(text, body.voice, body.speed), "audio/wav"
     except RuntimeError as e:
         raise HTTPException(503, str(e))
+    with _tts_lock:
+        _tts_cache[key] = (audio, mime)
+        while len(_tts_cache) > TTS_CACHE_ITEMS:
+            _tts_cache.pop(next(iter(_tts_cache)))
+    return Response(audio, media_type=mime)
 
 
 @app.post("/api/chat")
@@ -241,6 +262,67 @@ def confirm(body: ConfirmIn):
     result = agent().confirm(body.session_id, body.approved, body.confirm_id)
     dashboard.record(body.session_id, "Haan" if body.approved else "Na", result)
     return result
+
+
+def _stream(run, record_text):
+    """Run one agent turn in a thread and send its progress as NDJSON lines: {"type": "delta"|"action"|"step"|"reset"|"done"}.
+    The UI speaks the first sentence while the rest is still being written."""
+    import json
+    import queue
+
+    q: queue.Queue = queue.Queue()
+
+    def work():
+        try:
+            result = run(q.put)
+        except HTTPException as e:
+            result = {"reply": str(e.detail), "actions": [], "error": True}
+        except Exception as e:  # never leave the browser waiting on a broken stream
+            result = {"reply": f"Something went wrong: {type(e).__name__}", "actions": [], "error": True}
+        try:
+            dashboard.record(record_text[0], record_text[1], result)
+        finally:
+            q.put({"type": "done", "result": result})
+
+    threading.Thread(target=work, daemon=True).start()
+
+    def lines():
+        while True:
+            ev = q.get()
+            yield json.dumps(ev, ensure_ascii=False, default=str) + "\n"
+            if ev.get("type") == "done":
+                return
+
+    return StreamingResponse(lines(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+def _supports_emit(fn) -> bool:
+    import inspect
+    try:
+        return "emit" in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+@app.post("/api/chat/stream")
+def chat_stream(body: ChatIn):
+    """Like /api/chat, but streams the reply as it is written. Agents without streaming send one 'done' line."""
+    text = body.text.strip()
+    if not text:
+        return {"reply": "I did not catch that. Could you say it again?", "actions": []}
+    ag = agent()
+    run = (lambda emit: ag.chat(body.session_id, text, emit=emit)) if _supports_emit(ag.chat) else (lambda emit: ag.chat(body.session_id, text))
+    return _stream(run, (body.session_id, text))
+
+
+@app.post("/api/confirm/stream")
+def confirm_stream(body: ConfirmIn):
+    ag = agent()
+    if _supports_emit(ag.confirm):
+        run = lambda emit: ag.confirm(body.session_id, body.approved, body.confirm_id, emit=emit)  # noqa: E731
+    else:
+        run = lambda emit: ag.confirm(body.session_id, body.approved, body.confirm_id)  # noqa: E731
+    return _stream(run, (body.session_id, "Haan" if body.approved else "Na"))
 
 
 @app.post("/api/reset")

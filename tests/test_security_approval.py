@@ -45,7 +45,7 @@ def _gemini_agent_with_pending():
 
     ag = Agent.__new__(Agent)
     ag.sessions, ag._locks, ag._guard = {}, {}, threading.Lock()
-    ag._loop = lambda s, actions=None: {"reply": "finished", "actions": actions or []}
+    ag._loop = lambda s, actions=None, **kw: {"reply": "finished", "actions": actions or []}
     call = types.FunctionCall(name=CALL[0], args=CALL[1])
     first = ag._run_calls(ag._session("s"), {"remaining": [call], "responses": [], "actions": []})
     return ag, first

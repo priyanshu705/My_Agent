@@ -1,11 +1,30 @@
-"""Small shared helpers: atomic JSON file writes and a sliding-window rate limiter."""
+"""Small shared helpers: local time in the user's timezone, atomic JSON file writes and a sliding-window rate limiter."""
 
 import os
 import tempfile
 import threading
 import time
 from collections import defaultdict, deque
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+
+def tz() -> ZoneInfo:
+    """The user's timezone from TIMEZONE (default Asia/Kolkata). A wrong name falls back to India time."""
+    try:
+        return ZoneInfo(os.getenv("TIMEZONE", "Asia/Kolkata").strip() or "Asia/Kolkata")
+    except (ZoneInfoNotFoundError, ValueError):
+        return ZoneInfo("Asia/Kolkata")
+
+
+def local_now() -> datetime:
+    """Wall-clock time in the user's timezone, without tzinfo, so it compares with the 'YYYY-MM-DD HH:MM' strings we store.
+
+    The AI resolves "5 baje" using TIMEZONE (see the system prompt), so reminders must be checked in the same timezone,
+    not in whatever timezone the PC clock happens to use.
+    """
+    return datetime.now(tz()).replace(tzinfo=None)
 
 
 def atomic_write(path: Path, text: str) -> None:

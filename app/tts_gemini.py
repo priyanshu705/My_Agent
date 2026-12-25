@@ -65,11 +65,26 @@ def _request(model: str, old: bool, text: str, voice: str, key: str, timeout: fl
     return httpx.post(url, headers={"x-goog-api-key": key}, json=body, timeout=timeout)
 
 
+# Gemini TTS follows a plain-language direction before the text (https://ai.google.dev/gemini-api/docs/speech-generation).
+# Without one it often reads flatly; this asks for a warm, natural Indian delivery that suits Hinglish. GEMINI_TTS_STYLE
+# replaces it, and GEMINI_TTS_STYLE=off sends the bare text.
+DEFAULT_STYLE = ("Read the following aloud exactly as written, in a warm, friendly and natural conversational voice with a "
+                 "light Indian accent, like a helpful personal assistant talking to a friend. Keep a relaxed, clear pace")
+
+
+def styled(text: str) -> str:
+    style = os.getenv("GEMINI_TTS_STYLE", "").strip()
+    if style.lower() == "off":
+        return text
+    return f"{(style or DEFAULT_STYLE).rstrip(':. ')}:\n{text}"
+
+
 def synthesize(text: str, voice: str = "Sulafat") -> bytes:
     """Return WAV bytes. Raises RuntimeError with a readable message (never containing the key)."""
     text = re.sub(r"\s+", " ", text or "").strip()[:MAX_CHARS]
     if not text:
         raise RuntimeError("Nothing to say.")
+    text = styled(text)
     key = api_key()
     if not key:
         raise RuntimeError("No Gemini key. Add it under Integrations, Natural voice.")

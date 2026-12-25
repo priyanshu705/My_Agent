@@ -114,8 +114,9 @@ def generate(contents, system: str, tools: list, timeout: float | None = None):
     if not configured() or time.time() < _down["until"]:
         return None
     url = os.getenv("LLM_ROUTER_URL").strip().rstrip("/") + "/chat/completions"
-    body = {"model": os.getenv("LLM_ROUTER_MODEL", "auto"), "messages": to_messages(contents, system),
-            "tools": [tool_schema(f) for f in tools], "temperature": 0.4}
+    body = {"model": os.getenv("LLM_ROUTER_MODEL", "auto"), "messages": to_messages(contents, system), "temperature": 0.4}
+    if tools:  # some providers reject an empty tools list
+        body["tools"] = [tool_schema(f) for f in tools]
     try:
         r = httpx.post(url, headers={"Authorization": "Bearer " + os.getenv("LLM_ROUTER_KEY").strip()}, json=body,
                        timeout=timeout or float(os.getenv("LLM_ROUTER_TIMEOUT", "40")))
