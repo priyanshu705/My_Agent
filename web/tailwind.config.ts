@@ -1,7 +1,7 @@
 import type { Config } from "tailwindcss";
 
 // Every colour is a CSS variable (RGB triplet) defined in app/globals.css, so light / dark / system
-// themes swap by changing one attribute on <html>. See DESIGN_SYSTEM.md.
+// themes swap by changing one attribute on <html>. See docs/DESIGN_SYSTEM.md.
 const v = (name: string) => `rgb(var(--${name}) / <alpha-value>)`;
 
 const config: Config = {

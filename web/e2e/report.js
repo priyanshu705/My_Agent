@@ -21,7 +21,7 @@ const esc = (s) => String(s).replace(/\|/g, "\\|");
   `| Empty-chat orb clipped at the top on phones (auto-scroll to bottom) | no auto-scroll while the chat is empty |\n` +
   `| Add-forms exposed a redundant landmark per form | \`aria-label\` removed from \`<form>\`; the input keeps its label |\n\n` +
   `## Not covered (be aware)\n- Real speech recognition accuracy, real microphone permission prompts, and real audio playback.\n- Real Gmail/Calendar/WhatsApp/Windows automation (intentionally never exercised from UI tests).\n- Safari, Firefox and real phones; only Chromium with viewport emulation.\n- The hosted Vercel deployment and the cloud backend end to end (only the cloud *response shapes* are mocked).\n- Tests are not yet in CI (they need Playwright browsers); see FRONTEND_IMPLEMENTATION.md for how to run them.\n`;
-  fs.writeFileSync("../INTERACTION_TEST_REPORT.md", md); }
+  fs.writeFileSync("../docs/INTERACTION_TEST_REPORT.md", md); }
 
 // ---------- responsive ----------
 { const vps = [...new Set(resp.filter((r) => !r.view.includes("empty")).map((r) => r.vp))]; const views = [...new Set(resp.filter((r) => !r.view.includes("empty")).map((r) => r.view))];
@@ -37,7 +37,7 @@ const esc = (s) => String(s).replace(/\|/g, "\\|");
   `## Layout behaviour by breakpoint\n- **< 1024 px**: the sidebar becomes an off-canvas drawer (focus-trapped, Esc closes, inert while closed); the top bar gains a microphone button.\n- **≥ 1024 px**: fixed 264 px sidebar; Overview and Automation use multi-column grids; chat column is capped at 3xl for readability.\n- **320 px**: Overview tiles, quick actions, forms and dialogs stack to one column; dialogs become bottom sheets.\n\n` +
   `## Defects found by this sweep and fixed\n| Found | Fix |\n|---|---|\n| "How to set this up" disclosure was 16 px tall (18 layouts failed) | summary is now a 44 px row |\n| Speed slider hit area was 16 px tall | \`h-11\` |\n| Switch (28 px) and task checkbox (28 px) were small | 32 px switch (56 px wide), 32 px checkbox |\n| Small buttons and chips were 36 px | 40 px, 44 px on coarse pointers |\n\n` +
   `## Not covered\n- Real devices, real touch input (\`pointer: coarse\`), browser UI chrome (address bar resize), landscape phones, and Safari/Firefox rendering.\n- Screenshots from this sweep are written to \`web/e2e/shots/responsive/\` (git-ignored, ${resp.length} images). Curated screenshots are committed as \`web/e2e/shots/after-*.png\`.\n`;
-  fs.writeFileSync("../RESPONSIVE_TEST_REPORT.md", md); }
+  fs.writeFileSync("../docs/RESPONSIVE_TEST_REPORT.md", md); }
 
 // ---------- accessibility ----------
 { const clean = a11y.axe.filter((r) => r.violations.length === 0).length; const st = a11y.structure; const views = [...new Set(a11y.axe.map((r) => r.view))];
@@ -50,5 +50,5 @@ const esc = (s) => String(s).replace(/\|/g, "\\|");
   `## Reduced motion\nWith \`prefers-reduced-motion: reduce\` no infinite CSS animation is running; the orb is drawn once per state change.\n\n` +
   `## Issues found by the audit and fixed\n| Found | WCAG | Fix |\n|---|---|---|\n| Overview counters were a \`<dl>\` containing buttons | 1.3.1 | list of buttons |\n| Counter buttons had an \`aria-label\` that did not contain the visible text | 2.5.3 Label in Name | visible text is the name |\n| Disclosure summary 16 px tall, slider 16 px tall | 2.5.8 | enlarged (see responsive report) |\n| Muted brand colour \`#64748B\` is 4.48:1 on the page background | 1.4.3 | text uses \`#5C6B82\` (5.10:1) |\n| Brand success/warning/danger fail as small text on white | 1.4.3 | text variants + labelled chips (see DESIGN_SYSTEM.md) |\n| Redundant form landmarks | best practice | removed |\n\n` +
   `## What automation cannot prove (needs a human)\nAutomated tools find roughly a third of accessibility problems. **Not yet verified:** a real screen reader (NVDA/JAWS/VoiceOver) walkthrough, voice-control dictation of control names, high-contrast / forced-colours mode, zoom at 400 % on real devices, and cognitive aspects such as wording. The "Not tested" list in INTERACTION_TEST_REPORT.md also applies.\n`;
-  fs.writeFileSync("../ACCESSIBILITY_REPORT.md", md); }
+  fs.writeFileSync("../docs/ACCESSIBILITY_REPORT.md", md); }
 console.log("reports written");

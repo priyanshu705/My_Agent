@@ -120,7 +120,7 @@ class Relay:
 
 def main() -> None:
     if not CLOUD_URL or not CLOUD_PIN:
-        sys.exit("Set CLOUD_URL and CLOUD_PIN in your .env file first (see REAL_SETUP.md).")
+        sys.exit("Set CLOUD_URL and CLOUD_PIN in your .env file first (see docs/REAL_SETUP.md).")
     from .main import agent as get_agent
     try:
         Relay(CLOUD_URL, CLOUD_PIN, get_agent()).loop()

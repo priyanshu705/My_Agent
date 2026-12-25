@@ -1,5 +1,7 @@
 # My_Agent
 
+[![CI](https://github.com/priyanshu705/My_Agent/actions/workflows/ci.yml/badge.svg)](https://github.com/priyanshu705/My_Agent/actions/workflows/ci.yml)
+
 A personal Hinglish voice assistant that runs on your Windows PC. You talk to it in the browser, either by pressing the mic or by saying **"Hey Agent"**, and it does the job: it opens apps, finds files, controls volume, takes screenshots, types text, searches Google or YouTube, saves notes and to-dos, and sets reminders.
 
 It also handles Gmail, Google Calendar and WhatsApp (your own number). The AI behind it is Google **Gemini** (free tier), which uses function calling to decide which tool to run.
@@ -154,8 +156,18 @@ Install once: `pip install -r requirements-extra.txt`, then switch on what you w
 
 Not added on purpose: playwright-mcp. The agent already has its own Playwright tools and browser-use, so a third browser controller would only add overlap and more tools for the model to confuse. Tests are in `tests/` (see `tests/README.md`).
 
+## Tests
+
+| What | Where | How |
+|---|---|---|
+| Security rules: login, access from other computers, approval before risky actions, allowed files | `tests/test_security*.py` | PyTest |
+| Which tool the agent picks for a request | `tests/test_agent_router.py` | Python script with a mock AI |
+| Screens and buttons, phone sizes, accessibility | `web/e2e/` | Playwright scripts; results in [docs](docs) |
+
+GitHub Actions runs the first two on every push, checks that both versions of the web page build, and scans for secrets.
+
 ## UI documentation
-* `DESIGN_SYSTEM.md` — tokens, contrast, components, voice-orb states
-* `FRONTEND_IMPLEMENTATION.md` — architecture, which screens work on the local vs cloud backend, how to run the UI tests
-* `UI_UX_AUDIT.md` — what was wrong before the redesign
-* `RESPONSIVE_TEST_REPORT.md`, `ACCESSIBILITY_REPORT.md`, `INTERACTION_TEST_REPORT.md` — generated test results (and what is *not* covered)
+* [DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) — tokens, contrast, components, voice-orb states
+* [FRONTEND_IMPLEMENTATION.md](docs/FRONTEND_IMPLEMENTATION.md) — architecture, which screens work on the local vs cloud backend, how to run the UI tests
+* [UI_UX_AUDIT.md](docs/UI_UX_AUDIT.md) — what was wrong before the redesign
+* [RESPONSIVE_TEST_REPORT.md](docs/RESPONSIVE_TEST_REPORT.md), [ACCESSIBILITY_REPORT.md](docs/ACCESSIBILITY_REPORT.md), [INTERACTION_TEST_REPORT.md](docs/INTERACTION_TEST_REPORT.md) — generated test results (and what is *not* covered)
