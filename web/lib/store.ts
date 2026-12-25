@@ -56,7 +56,9 @@ interface State {
   send(text: string): Promise<void>; confirm(approved: boolean): Promise<void>; resetChat(): Promise<void>;
   newChat(): void; openSession(id: string): Promise<void>; deleteSession(id: string): Promise<void>; deleteAllSessions(): Promise<void>;
   refreshSessions(): Promise<void>; refreshDash(): Promise<void>; refreshStatus(): Promise<void>; loadMemory(): Promise<void>;
-  addTodo(t: string): Promise<void>; toggleTodo(i: number): Promise<void>; addNote(t: string): Promise<void>; addReminder(t: string, minutes: number): Promise<void>;
+  addTodo(t: string): Promise<void>; toggleTodo(i: number): Promise<void>;
+  /** Change saved memory (fact, note, task, reminder, profile, summary). Throws with the server's message; refreshes on success. */
+  edit(path: string, method: "POST" | "DELETE", opts?: { json?: unknown; expect?: string }): Promise<string>; addNote(t: string): Promise<void>; addReminder(t: string, minutes: number): Promise<void>;
   toggleMic(): Promise<void>; setSettings(p: Partial<Settings>): void; toast(text: string, sticky?: boolean): void; dismissToast(id: string): void; go(v: View): void; ask(text: string): void;
   confirmError: string; dismissConfirm(): void; stopRequest(): Promise<void>;
   syncWake(): void; set(p: Partial<State>): void; playSample(): Promise<void>; connectGoogle(): Promise<void>;
@@ -79,6 +81,17 @@ const MIC_MSG: Record<string, string> = {
   "audio-capture": "No microphone was found. Connect one and try again.",
   network: "Speech recognition needs an internet connection. Check your connection.",
 };
+
+/** Accepts the current /api/memory shape and the old one (facts as plain strings, read-only). */
+export function toMemory(m: any): Memory {
+  const old = Array.isArray(m?.facts) && m.facts.some((f: unknown) => typeof f === "string");
+  const facts = (m?.facts ?? []).map((f: any, i: number) => typeof f === "string" ? { id: i, text: f } : { id: Number(f.id), text: String(f.text ?? "") });
+  return {
+    editable: !old && m?.editable === true, facts,
+    summaries: Array.isArray(m?.summaries) ? m.summaries : [], profile: m?.profile ?? {}, profileFields: m?.profile_fields ?? {},
+    counts: { notes: m?.counts?.notes ?? 0, todos_open: m?.counts?.todos_open ?? 0, facts: m?.counts?.facts ?? facts.length },
+  };
+}
 
 export const useStore = create<State>((set, get) => {
   const speakReply = async (text: string) => {
@@ -392,7 +405,7 @@ export const useStore = create<State>((set, get) => {
       catch { set((s) => ({ dash: { ...s.dash, mailError: true } })); }
     },
     loadMemory: async () => {
-      try { const m = await api<Memory>("/api/memory", { timeout: 10000 }); set({ memory: m, memoryUnsupported: false }); }
+      try { const m = await api<any>("/api/memory", { timeout: 10000 }); set({ memory: toMemory(m), memoryUnsupported: false }); }
       catch (e) { if (!(e instanceof AuthError)) set({ memory: null, memoryUnsupported: true }); }
     },
 
@@ -496,6 +509,13 @@ export const useStore = create<State>((set, get) => {
       try { await api(`/api/todos/${i}/toggle`, { method: "POST" }); }
       catch { get().toast("Could not update the task. It was not changed.", true); void get().refreshStatus(); return; }
       await get().refreshDash();
+    },
+    edit: async (path, method, opts = {}) => {
+      const q = opts.expect ? (path.includes("?") ? "&" : "?") + "expect=" + encodeURIComponent(opts.expect) : "";
+      try {
+        const r = await api<{ message?: string }>(path + q, { method, json: opts.json, timeout: 15000 });
+        return r?.message || "";
+      } finally { await Promise.all([get().refreshDash(), get().loadMemory()]); }
     },
     addNote: async (t) => { await api("/api/notes", { method: "POST", json: { text: t } }); await get().refreshDash(); void get().loadMemory(); },
     addReminder: async (t, minutes) => {

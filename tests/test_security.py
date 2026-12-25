@@ -165,10 +165,10 @@ def test_config_exposes_model_and_flags_but_no_secrets(client, monkeypatch):
     assert {"gemini_key", "browser_agent", "desktop_automation", "wake_engine_running"} <= set(cfg["integrations"])
 
 
-def test_memory_endpoint_is_read_only_and_reports_facts(client, tmp_path, monkeypatch):
+def test_memory_endpoint_reports_facts_and_cannot_be_overwritten_in_bulk(client, tmp_path, monkeypatch):
     from app import memory_tools
     monkeypatch.setattr(memory_tools, "DATA_FILE", tmp_path / "memory.json")
     memory_tools.remember_fact("Om likes basmati rice")
     r = client.get("/api/memory").json()
-    assert r["facts"] == ["Om likes basmati rice"] and r["counts"]["facts"] == 1
+    assert r["facts"] == [{"id": 0, "text": "Om likes basmati rice"}] and r["counts"]["facts"] == 1 and r["editable"]
     assert client.post("/api/memory", json={"facts": ["x"]}).status_code in (404, 405)
