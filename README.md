@@ -24,6 +24,8 @@ It also handles Gmail, Google Calendar and WhatsApp (your own number). The AI be
 | Memory | "Note karo...", "To-do mein add karo...", "10 minute baad yaad dilana...", "Reminder 15 minute aage karo", "Yaad rakhna ki mera fav color blue hai", "Woh color wala fact bhool jao", "Done wale to-do hata do" |
 | Gemini Pro | "Gemini Pro se is topic pe detail mein likhwao" (optional, uses your Google AI Pro subscription, see below) |
 
+The **Memory** page in the UI shows what the agent remembers, and you can change it there: add, edit or forget facts, fill in the booking profile, and read or clear the short summaries of past chats. On the Notes, Tasks and Reminders pages you can delete a note or task, clear completed tasks, and snooze or cancel a reminder. Deleting takes two clicks. The same pages work in the cloud version.
+
 Risky actions (closing apps, typing, pressing keys, locking the screen, shutdown/restart/sleep, sending a mail or WhatsApp, scheduling a WhatsApp, changing or cancelling an event) ask before they run. Press **Confirm** or say **"confirm"** ("haan confirm", "confirm karo") to go ahead. **"cancel"**, "nahi", "ruko" or any sentence with a "no" or "wait" word stops it. Anything else, including a plain "haan" or "ok", runs nothing and the question stays open.
 
 ## Setup on Windows (5 minutes)
@@ -35,6 +37,12 @@ Risky actions (closing apps, typing, pressing keys, locking the screen, shutdown
    * The first run installs everything and opens a `.env` file in Notepad. Paste your key after `GEMINI_API_KEY=`, save, and close it.
    * Double-click `run.bat` again. The first run also builds the web UI (needs [Node.js 18+](https://nodejs.org); without it, a page explains how and links to the hosted UI). The agent opens at **http://localhost:8000**.
 5. Open it in **Chrome or Edge** and allow microphone access.
+
+### Check that everything works on your PC
+
+Double-click **`selftest.bat`**. It checks each feature (packages, Gemini key and one tiny Gemini request, memory, weather, clipboard, Start Menu apps, opening and closing Notepad, file search, screenshot, volume, shutdown cancel, browser automation, Google) and prints **PASS**, **FAIL** with a hint, or **SKIP**. The report is saved in `data\selftest_report.txt`.
+
+It is safe to run: it sends nothing, never schedules a shutdown (it only runs `shutdown /a`), restores your clipboard and volume, deletes its test screenshot, tests memory on a temporary copy, and skips the Notepad check if Notepad is already open, so it cannot close your work. Start `run.bat` first if you also want it to check the running server.
 
 ### How to use it
 
@@ -151,7 +159,10 @@ app/
   contacts_tools.py Saved contacts + Google Contacts lookup
   demo_agent.py    Offline demo brain (no API key)
 web/               Web UI (Next.js: overview, chat, voice, automation, notes/tasks/reminders/memory, integrations, settings; light/dark). run.bat builds it once into web/out and the agent serves it
+  selftest.py      Feature check for your PC (selftest.bat)
+cloud/             Cloud version on Vercel (cloud/api/index.py) + Supabase tables (cloud/migrations)
 run.bat            One-click start on Windows
+selftest.bat       Checks every feature on this PC: PASS / FAIL / SKIP
 setup_google.bat   One-time Google login for Gmail + Calendar
 setup_whatsapp.bat One-time WhatsApp QR login
 ```
@@ -193,10 +204,14 @@ Not added on purpose: playwright-mcp. The agent already has its own Playwright t
 |---|---|---|
 | Security rules: login, access from other computers, approval before risky actions, allowed files | `tests/test_security*.py` | PyTest |
 | Upgrades: timezone-correct reminders, memory editing, profile, weather, file search, tool areas, streaming, Gemini CLI, speech text | `tests/test_upgrades.py`, `tests/test_voice_text.py` | PyTest |
+| Memory page API: edit facts, notes, tasks, reminders, profile, summaries; stale pages and other devices are refused | `tests/test_memory_api.py` | PyTest |
+| Cloud version: the same memory features, weather, profile sent to the PC, streaming (against a fake database) | `tests/test_cloud.py` | PyTest |
+| Real Windows: open/close Notepad, Start Menu, file search, screenshot, shutdown timer + `shutdown /a` | `tests/test_windows.py` | PyTest on the Windows runner (skipped elsewhere) |
+| Your own PC | `selftest.bat` (`python -m app.selftest`) | Prints PASS / FAIL / SKIP per feature |
 | Calls to the AI: tool calls, and the switch to Gemini when the first AI service fails | `tests/test_agent_router.py` | Python script with a mock AI server |
 | Screens and buttons, phone sizes, accessibility | `web/e2e/` | Playwright scripts; results in [docs](docs) |
 
-GitHub Actions runs the first two on every push, checks that both versions of the web page build, and scans for secrets.
+GitHub Actions runs all the Python tests on every push on Linux **and on Windows** (where the real Windows checks and `python -m app.selftest --ci` run too), checks that both versions of the web page build, and scans for secrets.
 
 ## UI documentation
 * [DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) — tokens, contrast, components, voice-orb states

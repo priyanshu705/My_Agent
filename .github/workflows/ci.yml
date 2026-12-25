@@ -18,6 +18,20 @@ jobs:
       - run: pytest -q
       - run: python tests/test_agent_router.py
 
+  windows:
+    # The agent controls a Windows PC: run every test there too, plus the real Windows checks in tests/test_windows.py
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - run: pytest -q -rs
+      - run: python tests/test_agent_router.py
+      - run: python -m app.selftest --ci
+
   web:
     runs-on: ubuntu-latest
     defaults:

@@ -16,7 +16,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import memory_tools as mem
 from .pages import LOGIN_HTML
@@ -166,7 +166,7 @@ def dash_local():
     now = local_now().strftime("%Y-%m-%d %H:%M")
     todos = [{"i": i, **t} for i, t in enumerate(db.get("todos", []))]
     notes = [{"i": i, **n} for i, n in enumerate(db.get("notes", []))][-12:][::-1]
-    reminders = sorted([r for r in db.get("reminders", []) if not r.get("fired")], key=lambda r: r["due"])
+    reminders = sorted([{"i": i, **r} for i, r in enumerate(db.get("reminders", [])) if not r.get("fired")], key=lambda r: r["due"])
     return {
         "todos": todos, "notes": notes, "reminders": reminders, "now": now,
         "status": {
@@ -179,14 +179,147 @@ def dash_local():
 
 @router.get("/api/memory")
 def memory_overview():
-    """Read-only view of what the assistant remembers: saved facts and simple counts (no editing here)."""
+    """What the assistant remembers: facts, the booking profile and summaries of past chats, plus counts.
+    Same shape on the cloud backend, so one Memory page works with both."""
+    from . import daily_tools
     db = mem._load()
     todos = db.get("todos", [])
+    facts = db.get("facts", [])
     return {
-        "facts": list(db.get("facts", [])),
-        "counts": {"notes": len(db.get("notes", [])), "todos_open": sum(1 for t in todos if not t.get("done")),
-                   "facts": len(db.get("facts", []))},
+        "editable": True,
+        "facts": [{"id": i, "text": f} for i, f in enumerate(facts)],
+        "summaries": [{"id": i, "text": x["text"], "at": x.get("at", "")} for i, x in enumerate(db.get("summaries", []))][::-1],
+        "profile": {k: v for k, v in daily_tools._load_profile().items() if k in daily_tools.PROFILE_FIELDS},
+        "profile_fields": daily_tools.PROFILE_FIELDS,
+        "counts": {"notes": len(db.get("notes", [])), "todos_open": sum(1 for t in todos if not t.get("done")), "facts": len(facts)},
     }
+
+
+class FactIn(BaseModel):
+    text: str = Field(max_length=300)
+    expect: str = Field(default="", max_length=300)  # the text the UI saw, so a stale page never changes the wrong fact
+
+
+class SnoozeIn(BaseModel):
+    minutes: int = Field(default=10, ge=1, le=7 * 24 * 60)
+
+
+class ProfileIn(BaseModel):
+    field: str = Field(max_length=40)
+    value: str = Field(default="", max_length=200)
+
+
+def _check(items: list, i: int, expect: str, key: str | None = None):
+    """Index i must exist and, when the UI says what it saw there, still hold that text (else 409: reload)."""
+    if not 0 <= i < len(items):
+        raise HTTPException(404, "That item no longer exists. Reload the page.")
+    current = items[i][key] if key else items[i]
+    if expect and current != expect:
+        raise HTTPException(409, "This list changed in the meantime. Reload the page and try again.")
+
+
+@router.post("/api/facts")
+def fact_add(body: FactIn):
+    if not body.text.strip():
+        raise HTTPException(400, "empty")
+    return {"ok": True, "message": mem.remember_fact(body.text)}
+
+
+@router.post("/api/facts/{i}")
+def fact_edit(i: int, body: FactIn):
+    text = " ".join(body.text.split())
+    if not text:
+        raise HTTPException(400, "empty")
+    with mem._lock:
+        db = mem._load()
+        _check(db.get("facts", []), i, body.expect)
+        db["facts"][i] = text
+        mem._save(db)
+    return {"ok": True}
+
+
+@router.delete("/api/facts/{i}")
+def fact_delete(i: int, expect: str = ""):
+    with mem._lock:
+        db = mem._load()
+        _check(db.get("facts", []), i, expect)
+        db["facts"].pop(i)
+        mem._save(db)
+    return {"ok": True}
+
+
+@router.delete("/api/notes/{i}")
+def note_delete(i: int, expect: str = ""):
+    with mem._lock:
+        db = mem._load()
+        _check(db["notes"], i, expect, "text")
+        db["notes"].pop(i)
+        mem._save(db)
+    return {"ok": True}
+
+
+@router.delete("/api/todos/{i}")
+def todo_delete(i: int, expect: str = ""):
+    with mem._lock:
+        db = mem._load()
+        _check(db["todos"], i, expect, "task")
+        db["todos"].pop(i)
+        mem._save(db)
+    return {"ok": True}
+
+
+@router.post("/api/todos/clear_done")
+def todo_clear_done():
+    return {"ok": True, "message": mem.delete_todo(clear_done=True)}
+
+
+@router.delete("/api/reminders/{i}")
+def reminder_delete(i: int, expect: str = ""):
+    with mem._lock:
+        db = mem._load()
+        _check(db["reminders"], i, expect, "text")
+        db["reminders"].pop(i)
+        mem._save(db)
+    return {"ok": True}
+
+
+@router.post("/api/reminders/{i}/snooze")
+def reminder_snooze(i: int, body: SnoozeIn, expect: str = ""):
+    with mem._lock:
+        db = mem._load()
+        _check(db["reminders"], i, expect, "text")
+        due = local_now() + timedelta(minutes=body.minutes)
+        db["reminders"][i].update(due=due.strftime("%Y-%m-%d %H:%M"), fired=False)
+        mem._save(db)
+    return {"ok": True, "message": f"Moved to {due:%I:%M %p}."}
+
+
+@router.post("/api/profile")
+def profile_set(body: ProfileIn):
+    from . import daily_tools
+    msg = daily_tools.save_profile(body.field, body.value)
+    if not msg.startswith(("Saved", "Removed")):
+        raise HTTPException(400, msg)
+    return {"ok": True, "message": msg}
+
+
+@router.delete("/api/summaries")
+def summaries_clear():
+    with mem._lock:
+        db = mem._load()
+        db["summaries"] = []
+        mem._save(db)
+    return {"ok": True}
+
+
+@router.delete("/api/summaries/{i}")
+def summary_delete(i: int):
+    with mem._lock:
+        db = mem._load()
+        _check(db.get("summaries", []), i, "")
+        db["summaries"].pop(i)
+        mem._save(db)
+    return {"ok": True}
 
 
 _cache: dict[str, tuple[float, object]] = {}

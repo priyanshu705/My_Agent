@@ -21,7 +21,7 @@
     "section": "Real backend (demo mode)",
     "name": "/api/config exposes integration flags and no secret",
     "pass": true,
-    "detail": "[\"gemini_key\",\"llm_router\",\"whatsapp_session\",\"browser_agent\",\"desktop_automation\",\"wake_engine_enabled\",\"wake_engine_running\",\"wake_engine_error\"]"
+    "detail": "[\"gemini_key\",\"llm_router\",\"whatsapp_session\",\"browser_agent\",\"desktop_automation\",\"wake_engine_enabled\",\"wake_engine_running\",\"wake_engine_error\",\"gemini_cli\"]"
   },
   {
     "section": "Real backend (demo mode)",
@@ -48,37 +48,91 @@
     "detail": ""
   },
   {
-    "section": "Real backend (demo mode)",
+    "section": "Memory editing (real endpoints)",
+    "name": "a fact is added from the Memory page",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "section": "Memory editing (real endpoints)",
+    "name": "the fact is edited in place",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "section": "Memory editing (real endpoints)",
+    "name": "forget needs a second click, then the fact is gone",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "section": "Memory editing (real endpoints)",
+    "name": "booking profile is saved through POST /api/profile",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "section": "Memory editing (real endpoints)",
+    "name": "past chat summaries tab opens",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "section": "Memory editing (real endpoints)",
+    "name": "a note is deleted from the Notes page",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "section": "Memory editing (real endpoints)",
+    "name": "a task is deleted from the Tasks page",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "section": "Memory editing (real endpoints)",
+    "name": "a reminder is snoozed",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "section": "Memory editing (real endpoints)",
+    "name": "a reminder is cancelled",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "section": "Memory editing (real endpoints)",
     "name": "integration states reflect the real backend (demo = Disabled)",
     "pass": true,
     "detail": ""
   },
   {
-    "section": "Real backend (demo mode)",
+    "section": "Memory editing (real endpoints)",
     "name": "the real backend's confirmation opens the dialog with a server-issued id",
     "pass": true,
     "detail": ""
   },
   {
-    "section": "Real backend (demo mode)",
+    "section": "Memory editing (real endpoints)",
     "name": "cancelling is accepted by the backend and nothing was executed",
     "pass": true,
     "detail": ""
   },
   {
-    "section": "Real backend (demo mode)",
+    "section": "Memory editing (real endpoints)",
     "name": "a normal message round-trips through the real /api/chat",
     "pass": true,
     "detail": ""
   },
   {
-    "section": "Real backend (demo mode)",
+    "section": "Memory editing (real endpoints)",
     "name": "history is stored: the conversation appears in the sidebar list",
     "pass": true,
     "detail": ""
   },
   {
-    "section": "Real backend (demo mode)",
+    "section": "Memory editing (real endpoints)",
     "name": "no page errors against the real backend",
     "pass": true,
     "detail": ""

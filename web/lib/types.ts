@@ -10,7 +10,7 @@ export type Activity = { phase: string; tool?: string; label?: string; steps: St
 export type Session = { id: string; title: string; updated: string; count?: number };
 export type Todo = { i: number; task: string; done: boolean; at?: string };
 export type Note = { i?: number; text: string; at?: string };
-export type Reminder = { text: string; due: string };
+export type Reminder = { i?: number; text: string; due: string };
 export type CalEvent = { title: string; day: string; time: string; location?: string };
 export type Mail = { from: string; subject: string; snippet: string };
 
@@ -37,4 +37,10 @@ export type Cfg = {
 
 export type ActionStatus = "completed" | "failed" | "pending";
 export type ActionLog = { id: string; tool: string; args?: Record<string, unknown>; result: string; at: string; status: ActionStatus };
-export type Memory = { facts: string[]; counts: { notes: number; todos_open: number; facts: number } };
+export type Fact = { id: number; text: string };
+export type Summary = { id: number; text: string; at?: string };
+/** editable is false for an older backend that only lists facts (then the page is read-only). */
+export type Memory = {
+  editable: boolean; facts: Fact[]; summaries: Summary[]; profile: Record<string, string>; profileFields: Record<string, string>;
+  counts: { notes: number; todos_open: number; facts: number };
+};
