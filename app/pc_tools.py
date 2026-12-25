@@ -30,7 +30,13 @@ APP_ALIASES = {
     "vs code": "code", "vscode": "code", "visual studio code": "code",
     "word": "winword", "excel": "excel", "powerpoint": "powerpnt",
     "spotify": "spotify", "whatsapp": "whatsapp:", "camera": "microsoft.windows.camera:",
+    "kamera": "microsoft.windows.camera:", "calender": "outlookcal:", "calendar app": "outlookcal:",
+    "mail app": "outlookmail:", "photos": "ms-photos:", "photo": "ms-photos:", "store": "ms-windows-store:",
+    "microsoft store": "ms-windows-store:", "clock": "ms-clock:", "alarm": "ms-clock:", "snipping tool": "ms-screenclip:",
+    "control panel": "control", "teams": "msteams:", "notes": "notepad", "terminal": "wt", "windows terminal": "wt",
 }
+# Words people add around an app name: "chrome browser kholo", "VS Code app", "मेरा notepad"
+_APP_FILLER = re.compile(r"\b(app|application|program|software|open|kholo|khol|do|karo|please|plz|the|my|mera|meri)\b")
 
 # Process names used when closing apps
 PROCESS_ALIASES = {
@@ -116,18 +122,54 @@ def _not_allowed(what: str) -> str:
             "The user can add a folder under Integrations, 'Folders the agent can see'.")
 
 
+_SHORTCUTS: dict = {"at": 0.0, "items": []}
+
+
 def _start_menu_shortcuts():
-    dirs = [Path(os.environ.get("ProgramData", "C:/ProgramData")) / "Microsoft/Windows/Start Menu/Programs",
-            Path(os.environ.get("APPDATA", str(HOME))) / "Microsoft/Windows/Start Menu/Programs"]
-    for d in dirs:
-        if d.exists():
-            yield from d.rglob("*.lnk")
+    """Start Menu shortcuts (cached for 10 minutes: walking these folders on every request is slow)."""
+    if time.time() - _SHORTCUTS["at"] > 600:
+        dirs = [Path(os.environ.get("ProgramData", "C:/ProgramData")) / "Microsoft/Windows/Start Menu/Programs",
+                Path(os.environ.get("APPDATA", str(HOME))) / "Microsoft/Windows/Start Menu/Programs"]
+        items = []
+        for d in dirs:
+            if d.exists():
+                items += [p for p in d.rglob("*.lnk") if not re.search(r"uninstall|readme|help|website", p.stem, re.I)]
+        _SHORTCUTS.update(at=time.time(), items=items)
+    return _SHORTCUTS["items"]
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"[^a-z0-9\u0900-\u097f]+", " ", text.lower()).strip()
+
+
+def _app_score(name: str, stem: str) -> float:
+    """How well a shortcut name matches what the user said: exact > starts with > all words > initials ("vsc")."""
+    n, s = _norm(name), _norm(stem)
+    if not n or not s:
+        return 0
+    if n == s:
+        return 100
+    if s.startswith(n):
+        return 80 - len(s) / 10
+    words = n.split()
+    if all(w in s for w in words):
+        return 60 - len(s) / 10
+    initials = "".join(w[0] for w in s.split())
+    if len(n) >= 2 and n.replace(" ", "") == initials:
+        return 50
+    return 0
+
+
+def best_shortcut(name: str):
+    scored = [(score, lnk) for lnk in _start_menu_shortcuts() if (score := _app_score(name, lnk.stem)) > 0]
+    return max(scored, key=lambda x: x[0])[1] if scored else None
 
 
 # ---------------- Apps ----------------
 
 def open_app(app_name: str) -> str:
-    """Open/launch an application on the user's Windows PC, e.g. 'chrome', 'notepad', 'vs code', 'spotify'.
+    """Open/launch any installed application on the user's Windows PC by name, e.g. 'chrome', 'notepad', 'vs code',
+    'spotify', 'photos', 'settings'. Any app with a Start Menu entry works.
 
     Args:
         app_name: Name of the app to open, as the user said it.
@@ -135,6 +177,8 @@ def open_app(app_name: str) -> str:
     if not IS_WINDOWS:
         return f"(Demo) '{app_name}' would open on Windows. This PC is not running Windows."
     name = app_name.lower().strip()[:80]
+    if name not in APP_ALIASES:
+        name = " ".join(_APP_FILLER.sub(" ", name).split()) or name
     target = APP_ALIASES.get(name)
     try:
         if target:
@@ -144,11 +188,11 @@ def open_app(app_name: str) -> str:
                 subprocess.Popen(["cmd", "/c", "start", "", target])
             return f"Opened {app_name}."
         # Only apps with a Start Menu shortcut can be opened by free-form name
-        for lnk in _start_menu_shortcuts():
-            if name and name in lnk.stem.lower():
-                os.startfile(str(lnk))
-                return f"Opened {lnk.stem}."
-        return f"I do not know an app called '{app_name}'."
+        lnk = best_shortcut(name)
+        if lnk:
+            os.startfile(str(lnk))
+            return f"Opened {lnk.stem}."
+        return f"I do not know an app called '{app_name}': it is not in the Start Menu. Is it installed?"
     except Exception as e:
         return f"Could not open {app_name}: {e}"
 
@@ -184,25 +228,36 @@ def list_running_apps() -> str:
 
 # ---------------- Files ----------------
 
-def search_files(query: str, max_results: int = 10) -> str:
-    """Search file and folder names in the user's allowed folders (Desktop, Documents, Downloads, Pictures, Videos, Music,
-    OneDrive and any folder the user added).
+FILE_TYPES = {
+    "pdf": (".pdf",), "doc": (".doc", ".docx", ".odt", ".rtf", ".txt", ".md"), "sheet": (".xls", ".xlsx", ".csv", ".ods"),
+    "slides": (".ppt", ".pptx", ".odp"), "image": (".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".bmp"),
+    "video": (".mp4", ".mkv", ".mov", ".avi", ".webm"), "audio": (".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"),
+    "zip": (".zip", ".rar", ".7z", ".tar", ".gz"), "folder": (),
+}
+_TYPE_WORDS = {"pdf": "pdf", "photo": "image", "photos": "image", "image": "image", "images": "image", "pic": "image",
+               "video": "video", "videos": "video", "song": "audio", "songs": "audio", "audio": "audio", "excel": "sheet",
+               "sheet": "sheet", "ppt": "slides", "presentation": "slides", "word": "doc", "document": "doc",
+               "documents": "doc", "zip": "zip", "folder": "folder"}
 
-    Args:
-        query: Part of the file or folder name to look for.
-        max_results: Max matches to return.
-    """
-    q = query.lower().strip()[:100]
-    max_results = max(1, min(int(max_results), 30))
-    found = []
+
+def _name_match(q_words: list[str], name: str) -> int:
+    """0 = no match. Every word of the query must appear in the name, ignoring case, spaces, '_' '-' and '.'.
+    "om resume" finds "Resume_Om_2026.pdf"; a name that starts with the query scores higher."""
+    n = _norm(name)
+    joined = n.replace(" ", "")
+    if not all(w in n or w in joined for w in q_words):
+        return 0
+    return 3 if n.startswith(" ".join(q_words)) else 2 if " ".join(q_words) in n else 1
+
+
+def _walk(max_seconds: float = 8):
+    """Yield (DirEntry, is_dir) level by level across all allowed folders, skipping secrets and app folders."""
     start = time.time()
-    # Level by level across all folders, so a folder near the top of any of them is found before deep files elsewhere.
     queue = deque(dict.fromkeys(str(r) for r in allowed_roots() if r.is_dir()))
     seen = set(queue)
-    found += [d for d in queue if q in os.path.basename(d).lower()]
-    while queue and len(found) < max_results and time.time() - start < 8:
+    while queue and time.time() - start < max_seconds:
+        folder = queue.popleft()
         try:
-            folder = queue.popleft()
             if _is_browser_profile(Path(folder)):
                 continue
             entries = list(os.scandir(folder))
@@ -211,19 +266,88 @@ def search_files(query: str, max_results: int = 10) -> str:
         for e in entries:
             if _is_secret(e.name):
                 continue
-            if q in e.name.lower() and e.path not in found:
-                found.append(e.path)
             try:
                 is_dir = e.is_dir(follow_symlinks=False) and not os.path.islink(e.path)
             except OSError:
                 continue
+            yield e, is_dir
             if is_dir and e.path not in seen and not e.name.startswith((".", "$")) and e.name not in ("node_modules", "__pycache__"):
                 seen.add(e.path)
                 queue.append(e.path)
+
+
+def search_files(query: str, max_results: int = 10, file_type: str = "") -> str:
+    """Search file and folder names in the user's allowed folders (Desktop, Documents, Downloads, Pictures, Videos, Music,
+    OneDrive and any folder the user added). Word order, case, '_' and '-' do not matter: "om resume" finds Resume_Om.pdf.
+    Newest matches come first.
+
+    Args:
+        query: Words from the file or folder name. Can be empty when file_type is given.
+        max_results: Max matches to return.
+        file_type: Optional: pdf, doc, sheet, slides, image, video, audio, zip or folder.
+    """
+    words = _norm(query[:100]).split()
+    ftype = (file_type or "").lower().strip()
+    if not ftype:  # "resume pdf" -> words ["resume"], type pdf
+        for w in list(words):
+            if w in _TYPE_WORDS and len(words) > 1:
+                ftype = _TYPE_WORDS[w]
+                words.remove(w)
+                break
+    ftype = _TYPE_WORDS.get(ftype, ftype)
+    if not words and ftype not in FILE_TYPES:
+        return "Tell me part of the file name or a file type (pdf, image, video...)."
+    max_results = max(1, min(int(max_results), 30))
+    found: list[tuple[int, float, str, bool]] = []
+    roots = [str(r) for r in allowed_roots() if r.is_dir()]
+    found += [(_name_match(words, os.path.basename(r)), 0.0, r, True) for r in roots if words and _name_match(words, os.path.basename(r))]
+    for e, is_dir in _walk():
+        if ftype == "folder" and not is_dir or ftype in FILE_TYPES and ftype != "folder" and (is_dir or not e.name.lower().endswith(FILE_TYPES[ftype])):
+            continue
+        score = _name_match(words, e.name) if words else 1
+        if score:
+            try:
+                mtime = e.stat(follow_symlinks=False).st_mtime
+            except OSError:
+                mtime = 0.0
+            found.append((score, mtime, e.path, is_dir))
+            if len(found) >= max_results * 6:
+                break
     if not found:
-        return (f"No file named '{query}' was found in: " + "; ".join(str(r) for r in allowed_roots() if r.is_dir())
+        return (f"No file named '{query}' was found in: " + "; ".join(roots)
                 + ". Other folders can be added under Integrations, 'Folders the agent can see'.")
-    return "Mili files:\n" + "\n".join(found[:max_results])
+    found.sort(key=lambda f: (f[0], f[1]), reverse=True)
+    lines = [("[DIR] " if d else "") + path + (f"  ({datetime.fromtimestamp(m):%d %b %Y})" if m else "") for _, m, path, d in found[:max_results]]
+    return "Mili files (best and newest first):\n" + "\n".join(lines)
+
+
+def recent_files(days: int = 7, file_type: str = "", max_results: int = 10) -> str:
+    """Files changed or downloaded recently in the allowed folders, newest first ("abhi download hui file kholo",
+    "kal wali PDF", "last photo").
+
+    Args:
+        days: How many days back to look (1-90).
+        file_type: Optional: pdf, doc, sheet, slides, image, video, audio or zip.
+        max_results: Max files to return.
+    """
+    cutoff = time.time() - max(1, min(int(days), 90)) * 86400
+    ftype = _TYPE_WORDS.get((file_type or "").lower().strip(), (file_type or "").lower().strip())
+    exts = FILE_TYPES.get(ftype)
+    hits = []
+    for e, is_dir in _walk():
+        if is_dir or exts and not e.name.lower().endswith(exts):
+            continue
+        try:
+            m = e.stat(follow_symlinks=False).st_mtime
+        except OSError:
+            continue
+        if m >= cutoff:
+            hits.append((m, e.path))
+    if not hits:
+        return f"No {ftype + ' ' if ftype else ''}files changed in the last {days} days in the allowed folders."
+    hits.sort(reverse=True)
+    return "Recent files (newest first):\n" + "\n".join(f"{p}  ({datetime.fromtimestamp(m):%d %b %I:%M %p})"
+                                                         for m, p in hits[:max(1, min(int(max_results), 30))])
 
 
 def open_file(path: str) -> str:
@@ -337,6 +461,81 @@ def system_status() -> str:
     return ", ".join(parts)
 
 
+SETTINGS_PAGES = {
+    "wifi": "ms-settings:network-wifi", "wi-fi": "ms-settings:network-wifi", "internet": "ms-settings:network-status",
+    "bluetooth": "ms-settings:bluetooth", "display": "ms-settings:display", "brightness": "ms-settings:display",
+    "sound": "ms-settings:sound", "battery": "ms-settings:batterysaver", "power": "ms-settings:powersleep",
+    "update": "ms-settings:windowsupdate", "apps": "ms-settings:appsfeatures", "storage": "ms-settings:storagesense",
+    "notifications": "ms-settings:notifications", "night light": "ms-settings:nightlight", "airplane": "ms-settings:network-airplanemode",
+    "hotspot": "ms-settings:network-mobilehotspot", "printer": "ms-settings:printers", "mouse": "ms-settings:mousetouchpad",
+    "language": "ms-settings:regionlanguage", "date": "ms-settings:dateandtime", "focus": "ms-settings:quiethours",
+}
+
+
+def open_settings(page: str) -> str:
+    """Open a Windows Settings page so the user can switch something on or off: wifi, bluetooth, display/brightness,
+    sound, battery, power, update, apps, storage, notifications, night light, airplane, hotspot, printer, mouse,
+    language, date, focus. (Switching Wi-Fi or Bluetooth itself needs admin rights, so open the page instead.)
+
+    Args:
+        page: Which settings page.
+    """
+    uri = SETTINGS_PAGES.get(str(page).lower().strip(), "")
+    if not uri:
+        return "I can open these settings pages: " + ", ".join(sorted(SETTINGS_PAGES))
+    if not IS_WINDOWS:
+        return f"(Demo) Settings > {page} would open on Windows."
+    os.startfile(uri)
+    return f"Opened {page} settings."
+
+
+def set_brightness(level: int) -> str:
+    """Set the laptop screen brightness, 0 to 100 (built-in screens; most external monitors do not support it).
+
+    Args:
+        level: Brightness percentage 0-100.
+    """
+    level = max(0, min(100, int(level)))
+    if not IS_WINDOWS:
+        return f"(Demo) Brightness {level}% hoti."
+    cmd = f"(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods).WmiSetBrightness(1,{level})"
+    try:  # level is an int from 0-100, so nothing from the user reaches the command as text
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd], capture_output=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"Could not set the brightness: {type(e).__name__}"
+    if r.returncode != 0:
+        return "This screen does not allow brightness control from Windows. Use the monitor buttons, or open_settings('display')."
+    return f"Brightness set to {level}%."
+
+
+def power_timer(action: str, minutes: int = 0) -> str:
+    """Shut down, restart or sleep the PC, now or after some minutes, or cancel a pending shutdown/restart
+    (needs user confirmation). Unsaved work may be lost, so say that when asking.
+
+    Args:
+        action: 'shutdown', 'restart', 'sleep' or 'cancel'.
+        minutes: Delay in minutes (0 = now). Ignored for 'sleep' and 'cancel'.
+    """
+    action = str(action).lower().strip()
+    secs = max(0, min(int(minutes), 24 * 60)) * 60
+    if action not in ("shutdown", "restart", "sleep", "cancel"):
+        return "Use action 'shutdown', 'restart', 'sleep' or 'cancel'."
+    if not IS_WINDOWS:
+        return f"(Demo) {action} would run on Windows."
+    if action == "sleep":
+        subprocess.Popen(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"])
+        return "Putting the PC to sleep."
+    args = {"shutdown": ["shutdown", "/s", "/t", str(secs)], "restart": ["shutdown", "/r", "/t", str(secs)],
+            "cancel": ["shutdown", "/a"]}[action]
+    r = subprocess.run(args, capture_output=True, timeout=15)
+    if action == "cancel":
+        return "Cancelled the pending shutdown/restart." if r.returncode == 0 else "There was no shutdown or restart pending."
+    if r.returncode != 0:
+        return f"Windows refused the {action} (code {r.returncode})."
+    when = "now" if secs == 0 else f"in {secs // 60} minutes"
+    return f"The PC will {action} {when}. Say 'shutdown cancel karo' to stop it."
+
+
 # ---------------- Typing / automation ----------------
 
 def type_text(text: str) -> str:
@@ -376,8 +575,9 @@ def press_keys(keys: str) -> str:
         return f"Could not press the keys: {e}"
 
 
-PC_TOOLS = [open_app, close_app, list_running_apps, search_files, open_file, list_folder,
-            set_volume, mute_volume, take_screenshot, lock_screen, system_status, type_text, press_keys]
+PC_TOOLS = [open_app, close_app, list_running_apps, search_files, recent_files, open_file, list_folder,
+            set_volume, mute_volume, set_brightness, open_settings, take_screenshot, lock_screen, system_status,
+            power_timer, type_text, press_keys]
 
 # These change things the user may not expect, so the user is asked to confirm first.
-NEEDS_CONFIRMATION = {"close_app", "lock_screen", "type_text", "press_keys"}
+NEEDS_CONFIRMATION = {"close_app", "lock_screen", "type_text", "press_keys", "power_timer"}

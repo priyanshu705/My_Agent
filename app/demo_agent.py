@@ -7,10 +7,11 @@ the real agent, but it is far less smart than Gemini (no free-form questions).
 import secrets
 import re
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from .agent import NEEDS_CONFIRMATION, TOOL_MAP, describe
 from .approval import ask_text, yes_no
+from .util import local_now
 from .web_tools import SITES
 
 OPEN = r"(khol|kholo|open|start|chalu|launch)"
@@ -41,7 +42,7 @@ def parse(text: str):
         if re.search(r"(free|khaali|khali).*(kab|time|slot)|(kab|time|slot).*(free|khaali|khali)", t):
             return "calendar_find_free_time", {"days": 7}
         if re.search(r"(meeting|schedule|calendar|event)", t):
-            day = datetime.now() + timedelta(days=1 if re.search(r"\bkal\b|tomorrow", t) else 0)
+            day = local_now() + timedelta(days=1 if re.search(r"\bkal\b|tomorrow", t) else 0)
             return "calendar_list_events", {"date": day.strftime("%Y-%m-%d"), "days": 7 if "hafte" in t or "week" in t else 1}
     m = re.search(r"(?:type karo|type kar do|type)\s*:?\s*(.+)", text, re.I)
     if m:

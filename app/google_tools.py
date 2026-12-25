@@ -5,7 +5,6 @@ project folder and run setup_google.bat. A token.json is saved after you log in.
 """
 
 import base64
-import os
 import re
 from datetime import datetime, timedelta
 from email.mime.text import MIMEText
@@ -28,7 +27,8 @@ _services = {}
 
 
 def tz() -> ZoneInfo:
-    return ZoneInfo(os.getenv("TIMEZONE", "Asia/Kolkata"))
+    from .util import tz as _tz
+    return _tz()
 
 
 # ---------------- Auth ----------------

@@ -21,7 +21,7 @@ from pathlib import Path
 
 from .contacts_tools import resolve_contact
 
-from .util import atomic_write
+from .util import atomic_write, local_now
 
 ROOT = Path(__file__).resolve().parent.parent
 PROFILE_DIR = ROOT / "data" / "wa_profile"
@@ -384,7 +384,7 @@ def whatsapp_schedule(to: str, message: str, at_time: str, file_path: str = "") 
         due = datetime.strptime(at_time.strip(), "%Y-%m-%d %H:%M")
     except ValueError:
         return "Use the time format 'YYYY-MM-DD HH:MM'."
-    if due <= datetime.now():
+    if due <= local_now():
         return "That time has already passed."
     if file_path:
         from .pc_tools import safe_path
@@ -435,7 +435,7 @@ def pop_notices() -> list[str]:
 def _scheduler_loop():
     while True:
         time.sleep(30)
-        now = datetime.now().strftime("%Y-%m-%d %H:%M")
+        now = local_now().strftime("%Y-%m-%d %H:%M")
         with _lock:
             items = _load_sched()
             due = [i for i in items if i["status"] == "pending" and i["due"] <= now]

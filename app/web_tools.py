@@ -4,7 +4,8 @@ import ipaddress
 import re
 import urllib.parse
 import webbrowser
-from datetime import datetime
+
+from .util import local_now
 
 SITES = {
     "youtube": "https://www.youtube.com", "gmail": "https://mail.google.com",
@@ -70,7 +71,7 @@ def play_youtube(query: str) -> str:
 
 def get_datetime() -> str:
     """Get current local date, day and time."""
-    return datetime.now().strftime("Today is %A, %d %B %Y, %I:%M %p")
+    return local_now().strftime("Today is %A, %d %B %Y, %I:%M %p")
 
 
 WEB_TOOLS = [open_website, google_search, play_youtube, get_datetime]  # WhatsApp lives in whatsapp_tools.py

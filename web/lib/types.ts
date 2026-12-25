@@ -3,7 +3,7 @@ export type ToolAction = { tool: string; args?: Record<string, unknown>; result?
 export type Confirm = { id?: string; tool: string; args: Record<string, unknown> };
 export type Msg = {
   id: string; role: Role; text: string; at: string; actions?: ToolAction[]; confirm?: Confirm | null;
-  pendingJob?: number | null; error?: boolean;
+  pendingJob?: number | null; error?: boolean; streaming?: boolean;
 };
 export type Step = { phase: string; tool?: string; label: string; ms: number };
 export type Activity = { phase: string; tool?: string; label?: string; steps: Step[]; done: boolean };
