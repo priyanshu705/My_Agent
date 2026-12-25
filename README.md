@@ -10,18 +10,21 @@ It also handles Gmail, Google Calendar and WhatsApp (your own number). The AI be
 
 | Area | You can say |
 |---|---|
-| Apps | "Chrome khol do", "VS Code open karo", "Notepad band karo" |
-| Files | "Downloads mein resume dhundho aur khol do", "Desktop pe kya hai?" |
-| System | "Volume 40 kar do", "Screenshot lo", "Battery kitni hai?", "Screen lock karo" |
+| Apps | "Chrome khol do", "VS Code open karo", "Zoom app kholo" (any app in the Start Menu, fuzzy names), "Notepad band karo" |
+| Files | "Om resume pdf dhundho aur khol do" (word order and `_ -` do not matter), "Abhi download hui file kholo", "Kal wali photo dikhao", "Desktop pe kya hai?" |
+| System | "Volume 40 kar do", "Brightness 70 karo", "Bluetooth settings kholo", "Screenshot lo", "Battery kitni hai?", "Screen lock karo", "1 ghante baad shutdown karo" / "shutdown cancel karo" |
+| Daily | "Aaj ka briefing do" (weather, meetings, mail, to-dos, reminders), "Kal Indore mein baarish hogi?", "Jo copy kiya hai uska summary do / Hindi mein translate karo" |
+| Bookings | "Kal Delhi se Gurgaon ki train dekho", "Meri berth preference lower save karo" (name, age, phone, address, berth, food preference are filled in forms automatically) |
 | Typing | "Ye type karo: Hello sir, I will join at 5", "Ctrl S dabao" |
 | Web | "YouTube pe Arijit ke gaane chalao", "Google pe weather Gurgaon search karo", "Gmail kholo" |
 | WhatsApp | "Jyotish ko WhatsApp karo ki main 10 min mein pahunch raha hoon", "Resume Rahul ko WhatsApp karo", "WhatsApp pe kiske message aaye?", "Mom ki chat padho", "Raat 12 baje Rahul ko happy birthday bhejna" |
 | Contacts | "Rahul ka number 98765 43210 save karo", "Jyotish ka number kya hai?" |
 | Gmail | "Aaj ke unread mail batao", "HR ka last mail padho", "Jyotish ko mail draft karo ki report kal bhejunga", "Sir ko mail bhej do..." |
 | Calendar | "Kal meri kya meetings hain?", "Kal 5 baje store visit add karo", "Meeting 6 baje shift karo", "Is hafte kab free hoon?" |
-| Memory | "Note karo...", "To-do mein add karo...", "10 minute baad yaad dilana...", "Yaad rakhna ki mera fav color blue hai" |
+| Memory | "Note karo...", "To-do mein add karo...", "10 minute baad yaad dilana...", "Reminder 15 minute aage karo", "Yaad rakhna ki mera fav color blue hai", "Woh color wala fact bhool jao", "Done wale to-do hata do" |
+| Gemini Pro | "Gemini Pro se is topic pe detail mein likhwao" (optional, uses your Google AI Pro subscription, see below) |
 
-Risky actions (closing apps, typing, pressing keys, locking the screen, sending a mail or WhatsApp, scheduling a WhatsApp, changing or cancelling an event) ask before they run. Press **Confirm** or say **"confirm"** ("haan confirm", "confirm karo") to go ahead. **"cancel"**, "nahi", "ruko" or any sentence with a "no" or "wait" word stops it. Anything else, including a plain "haan" or "ok", runs nothing and the question stays open.
+Risky actions (closing apps, typing, pressing keys, locking the screen, shutdown/restart/sleep, sending a mail or WhatsApp, scheduling a WhatsApp, changing or cancelling an event) ask before they run. Press **Confirm** or say **"confirm"** ("haan confirm", "confirm karo") to go ahead. **"cancel"**, "nahi", "ruko" or any sentence with a "no" or "wait" word stops it. Anything else, including a plain "haan" or "ok", runs nothing and the question stays open.
 
 ## Setup on Windows (5 minutes)
 
@@ -96,15 +99,40 @@ If WhatsApp changes its website and something stops working, a screenshot is sav
 
 | Key | What it does |
 |---|---|
-| `GEMINI_API_KEY` | Your Gemini key (required) |
-| `GEMINI_MODEL` | Default `gemini-2.5-flash` |
+| `GEMINI_API_KEY` | Your Gemini key (required unless the LLM router is set) |
+| `GEMINI_MODEL` | Default `gemini-3.5-flash-lite`; other models are tried automatically if it fails |
+| `GEMINI_THINKING` | `low` (default, fast), `off`, `medium`, `high` or `auto`. Less thinking = quicker answers |
+| `TOOL_ROUTING` | `1` (default) sends only the tools a request needs, which makes each answer faster; `0` sends all of them |
+| `CHAT_SUMMARIES` | `1` (default): older parts of a long chat are summarised so the agent still remembers them; `0` turns it off |
+| `GEMINI_TTS_STYLE` | How the Gemini voice speaks (default: warm, natural, light Indian accent); `off` sends plain text |
 | `AGENT_NAME`, `WAKE_WORD`, `USER_NAME` | Name, wake word, and how it addresses you |
 | `RECOGNITION_LANG` | `en-IN` (Hinglish in English letters, recommended) or `hi-IN` |
 | `VOICE_LANG` | Voice used to speak replies |
 | `TIMEZONE` | Default `Asia/Kolkata`, used for Calendar and reminders |
 | `WA_HEADLESS` | `1` hides the WhatsApp window (after the QR login) |
 
-Notes, to-dos, reminders, contacts and the WhatsApp login are saved in the `data/` folder on your PC. They never go to GitHub.
+Notes, to-dos, reminders, facts, chat summaries, your booking profile, contacts and the WhatsApp login are saved in the `data/` folder on your PC. They never go to GitHub.
+
+### Faster replies
+
+* Replies stream: the text appears while it is written and the voice starts on the first sentence.
+* Only the tools a request needs are sent to Gemini (Gmail, WhatsApp, browser and desktop tools load when the words match, or when the agent asks for them with `use_tools`).
+* Thinking is kept low for quick commands (`GEMINI_THINKING`).
+* The same spoken phrase is not generated twice: recent voice clips are cached.
+
+### Use your Gemini Pro subscription (optional)
+
+A Gemini app subscription (Google AI Pro / Ultra) does **not** come with an API key, so the agent's main brain still uses
+the free AI Studio key. Subscribers do get higher limits in Google's official [Gemini CLI](https://github.com/google-gemini/gemini-cli).
+The agent can hand heavy jobs (long writing, deep explanations, research with Google Search) to it:
+
+1. Install [Node.js 20+](https://nodejs.org), then run `npm install -g @google/gemini-cli`.
+2. Run `gemini` once in a terminal and choose **Login with Google** with your subscribed account.
+3. Add `GEMINI_CLI=1` to `.env` (optional: `GEMINI_CLI_MODEL=gemini-2.5-pro`, or any model your plan includes) and restart.
+
+Then say things like "Gemini Pro se ek detailed comparison likhwao". The CLI runs in an empty folder in `data/` and is never
+started with `--yolo`, so it cannot run commands or change files on its own. Google changes these plans often; if the
+CLI stops accepting your subscription, the tool says so and everything else keeps working.
 
 ## Project structure
 
@@ -114,7 +142,10 @@ app/
   agent.py         Gemini brain, tool loop, confirm step
   pc_tools.py      Windows: apps, files, volume, screenshot, typing
   web_tools.py     Google search, YouTube, websites
-  memory_tools.py  Notes, to-dos, reminders, facts
+  memory_tools.py  Notes, to-dos, reminders, facts, chat summaries (add, edit, forget, snooze)
+  daily_tools.py   Weather (Open-Meteo), morning briefing, clipboard, booking profile
+  gemini_cli.py    Optional helper that uses your Gemini Pro subscription through Gemini CLI
+  speech_text.py   Rewrites replies for speaking (rupees, percent, dates, no links)
   google_tools.py  Gmail + Google Calendar (Phase 2)
   whatsapp_tools.py WhatsApp Web: send, files, read, schedule (Phase 3)
   contacts_tools.py Saved contacts + Google Contacts lookup
@@ -161,6 +192,7 @@ Not added on purpose: playwright-mcp. The agent already has its own Playwright t
 | What | Where | How |
 |---|---|---|
 | Security rules: login, access from other computers, approval before risky actions, allowed files | `tests/test_security*.py` | PyTest |
+| Upgrades: timezone-correct reminders, memory editing, profile, weather, file search, tool areas, streaming, Gemini CLI, speech text | `tests/test_upgrades.py`, `tests/test_voice_text.py` | PyTest |
 | Calls to the AI: tool calls, and the switch to Gemini when the first AI service fails | `tests/test_agent_router.py` | Python script with a mock AI server |
 | Screens and buttons, phone sizes, accessibility | `web/e2e/` | Playwright scripts; results in [docs](docs) |
 
