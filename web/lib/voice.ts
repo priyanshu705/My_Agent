@@ -125,7 +125,11 @@ class VoiceEngine {
   /** Speaks text. Resolves when finished or interrupted. Never throws. */
   async speak(text: string, o: { voice: string; rate: number }): Promise<string> {
     const clean = this.clean(text); if (!clean) return "";
-    this.stop(); const token = this.token;
+    this.stop();
+    return this.say(clean, o, this.token);
+  }
+  /** Speaks already-cleaned text without interrupting anything (used by the sentence queue). */
+  private async say(clean: string, o: { voice: string; rate: number }, token: number): Promise<string> {
     let status = "";
     if (Date.now() > this.downUntil) {
       try {
@@ -147,6 +151,34 @@ class VoiceEngine {
     }
     if (token === this.token) await this.browserSpeak(clean, o.rate, token);
     this.lastStatus = status; return status;
+  }
+
+  // ---- sentence queue: speak a reply while it is still being written ----
+  private queue: string[] = [];
+  private draining: Promise<void> | null = null;
+  private queueToken = -1;
+  private queueStatus = "";
+  /** Starts a new spoken reply (stops anything playing). Sentences pushed after this play in order. */
+  beginQueue() { this.stop(); this.queue = []; this.queueToken = this.token; this.queueStatus = ""; this.draining = null; }
+  /** Adds one finished sentence to the reply being spoken. Ignored after stop() or a new beginQueue(). */
+  pushSentence(text: string, o: { voice: string; rate: number }) {
+    if (this.queueToken !== this.token) return;
+    const clean = this.clean(text); if (!clean) return;
+    this.queue.push(clean);
+    if (!this.draining) this.draining = this.drain(o);
+  }
+  private async drain(o: { voice: string; rate: number }) {
+    const token = this.token;
+    while (this.queue.length && token === this.token) {
+      const st = await this.say(this.queue.shift()!, o, token);
+      if (st && st !== "Natural voice ✓") this.queueStatus = st;
+    }
+    this.draining = null;
+  }
+  /** Resolves when every queued sentence has been spoken (or speech was stopped). Returns the voice status. */
+  async endQueue(): Promise<string> {
+    while (this.draining) await this.draining;
+    return this.queueStatus || this.lastStatus;
   }
   resetFailure() { this.downUntil = 0; }
   /** After the voice engine or key changes: drop audio made with the old one and try the new one at once. */

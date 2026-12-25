@@ -219,7 +219,69 @@ export const useStore = create<State>((set, get) => {
     }, 3000);
   };
 
-  const handle = (sid: string, data: any) => {
+  /** The spoken reply was started while it streamed: say what is left, then wait for the queue to finish. */
+  const finishQueue = async (reply: string, streamed: string) => {
+    const { settings } = get();
+    if (!settings.speak) return;
+    set({ ui: "speaking" });
+    if (reply.trim() !== streamed.trim()) voice.pushSentence(reply, { voice: settings.voice, rate: settings.rate });
+    const status = await voice.endQueue();
+    if (status && status !== "Natural voice ✓") set({ voiceStatus: status });
+    if (get().ui === "speaking") set({ ui: "idle" });
+  };
+
+  /** POSTs to a streaming endpoint and shows/speaks the reply while it is written. Returns the final result,
+   *  or null when the backend has no streaming endpoint (the caller then uses the normal one). */
+  const streamCall = async (path: string, json: unknown, my: number): Promise<{ data: any; spoke: boolean; text: string } | null> => {
+    const r = await apiRaw(path, { method: "POST", json, timeout: 180000 });
+    if (r.status === 404 || r.status === 405) return null;
+    if (!r.ok) { let d: any = {}; try { d = await r.json(); } catch {} throw new Error(d.detail || `Request failed (${r.status})`); }
+    if (!r.body || !(r.headers.get("content-type") || "").includes("ndjson")) return { data: await r.json(), spoke: false, text: "" };
+    const reader = r.body.getReader(); const dec = new TextDecoder();
+    const liveId = uid();
+    let buf = "", seg = "", pending = "", spoke = false, result: any = null;
+    const o = () => ({ voice: get().settings.voice, rate: get().settings.rate });
+    const live = (text: string) => {
+      if (text && my !== reqId) return; // a stopped request may still remove its bubble, but not add to it
+      set((s) => ({ msgs: !text ? s.msgs.filter((m) => m.id !== liveId)
+        : s.msgs.some((m) => m.id === liveId) ? s.msgs.map((m) => (m.id === liveId ? { ...m, text } : m))
+        : [...s.msgs, { id: liveId, role: "bot", text, at: nowHM(), streaming: true }] }));
+    };
+    const say = (t: string) => {
+      if (!t.trim() || my !== reqId || !get().settings.speak) return;
+      if (!spoke) { voice.beginQueue(); spoke = true; set({ ui: "speaking" }); }
+      voice.pushSentence(t, o());
+    };
+    const flush = (all: boolean) => { // speak every finished sentence; at the end also the unfinished rest
+      for (;;) {
+        const m = pending.match(/^([\s\S]*?[.!?।])(\s+|$)/);
+        if (!m || (!m[2] && !all)) break;
+        say(m[1]); pending = pending.slice(m[0].length);
+      }
+      if (all && pending.trim()) { say(pending); pending = ""; }
+    };
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (value) buf += dec.decode(value, { stream: true });
+      let nl: number;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
+        if (!line) continue;
+        let ev: any; try { ev = JSON.parse(line); } catch { continue; }
+        if (ev.type === "delta" && typeof ev.text === "string") { seg += ev.text; pending += ev.text; live(seg); flush(false); }
+        else if (ev.type === "step") { flush(true); seg = ""; live(""); }
+        else if (ev.type === "reset") { if (spoke) { voice.stop(); spoke = false; } seg = ""; pending = ""; live(""); }
+        else if (ev.type === "done") result = ev.result;
+      }
+      if (done) break;
+    }
+    live("");
+    if (!result) throw new Error("The connection closed before the answer arrived.");
+    if (spoke) flush(true);
+    return { data: result, spoke, text: seg };
+  };
+
+  const handle = (sid: string, data: any, streamed?: { spoke: boolean; text: string }) => {
     stopActivity();
     const confirm: Confirm | null = data.confirm ?? null;
     set((s) => ({
@@ -228,7 +290,8 @@ export const useStore = create<State>((set, get) => {
       busy: !!data.pending, ui: data.pending ? "thinking" : "idle",
     }));
     if (data.pending && data.job_id) { startActivity(sid); pollJob(data.job_id, sid); }
-    void speakReply(data.reply).then(() => afterReply(!!confirm));
+    const speech = streamed?.spoke ? finishQueue(data.reply || "", streamed.text) : speakReply(data.reply);
+    void speech.then(() => afterReply(!!confirm));
     void get().refreshDash(); void get().refreshSessions();
   };
 
@@ -388,9 +451,10 @@ export const useStore = create<State>((set, get) => {
       set((s) => ({ msgs: [...s.msgs, { id: uid(), role: "user", text: t, at: nowHM() }], busy: true, ui: "thinking", draft: "", activity: { phase: "understand", steps: [{ phase: "understand", label: "Understanding your request", ms: 0 }], done: false } }));
       startActivity(sid);
       try {
-        const data = await api<any>("/api/chat", { method: "POST", json: { text: t, session_id: sid }, timeout: 180000 });
+        const st = await streamCall("/api/chat/stream", { text: t, session_id: sid }, my);
+        const data = st ? st.data : await api<any>("/api/chat", { method: "POST", json: { text: t, session_id: sid }, timeout: 180000 });
         if (my !== reqId) return;
-        handle(sid, data);
+        handle(sid, data, st || undefined);
       } catch (e: any) {
         if (my !== reqId) return;
         stopActivity(); void get().refreshStatus();
@@ -409,9 +473,11 @@ export const useStore = create<State>((set, get) => {
       voice.stopListening(); voice.stop(); set({ interim: "" }); startActivity(sid);
       set((s) => ({ msgs: [...s.msgs, { id: answerId, role: "user", text: approved ? "Yes, go ahead." : "No, cancel it.", at: nowHM() }] }));
       try {
-        const data = await api<any>("/api/confirm", { method: "POST", json: { approved, confirm_id: pending.id, session_id: sid }, timeout: 180000 });
+        const body = { approved, confirm_id: pending.id, session_id: sid };
+        const st = await streamCall("/api/confirm/stream", body, my);
+        const data = st ? st.data : await api<any>("/api/confirm", { method: "POST", json: body, timeout: 180000 });
         if (my !== reqId) return;
-        handle(sid, data);
+        handle(sid, data, st || undefined);
       } catch (e: any) {
         if (my !== reqId) return;
         stopActivity(); if (e instanceof AuthError) return;

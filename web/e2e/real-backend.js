@@ -29,7 +29,7 @@ const fs = require("fs"); const { launch, gotoView, collector } = require("./lib
   await dlg.getByRole("button", { name: "Cancel" }).click(); await p.waitForTimeout(900);
   check("cancelling is accepted by the backend and nothing was executed", (await p.getByText(/cancel/i).count()) > 0 && (await p.getByLabel("Tools used").count()) === 0);
   await ta.fill("what is the time"); await ta.press("Enter"); await p.waitForTimeout(1200);
-  check("a normal message round-trips through the real /api/chat", reqs.includes("POST /api/chat") && (await p.getByTestId("working").count()) === 0);
+  check("a normal message round-trips through the real /api/chat", (reqs.includes("POST /api/chat") || reqs.includes("POST /api/chat/stream")) && (await p.getByTestId("working").count()) === 0);
   check("history is stored: the conversation appears in the sidebar list", (await p.getByRole("navigation", { name: "Main" }).getByText(/chrome band karo/).count()) > 0);
   check("no page errors against the real backend", errs.length === 0, errs.join(" | "));
   await b.close(); fs.writeFileSync("e2e/results/real-backend.json", JSON.stringify(R.rows, null, 2));

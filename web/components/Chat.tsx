@@ -54,7 +54,7 @@ function Message({ m }: { m: Msg }) {
           {m.pendingJob ? <p className="mt-2 flex items-center gap-1.5 text-xs text-muted"><Loader2 size={12} className="animate-spin" aria-hidden /> Still running on your PC…</p> : null}
           {m.confirm && <PendingNote />}
         </div>
-        <div className="mt-1 flex items-center gap-2 text-xs text-muted"><span><span className="sr-only">Assistant, </span>{m.at}</span>{!failed && m.text && <CopyButton text={m.text} />}</div>
+        <div className="mt-1 flex items-center gap-2 text-xs text-muted"><span><span className="sr-only">Assistant, </span>{m.at}</span>{!failed && m.text && !m.streaming && <CopyButton text={m.text} />}</div>
       </div>
     </div>
   );
@@ -77,7 +77,7 @@ export default function Chat() {
   const submit = () => { const t = text.trim(); if (!t || busy) return; setText(""); void send(t); };
   const pcOk = online && (mode === "local" || pcOnline);
   const suggestions = [
-    cfg.google_connected && "What's on my schedule today?", "Search Google for the latest tech news", pcOk && "Open Chrome", "Add a reminder in 30 minutes", "Save a note: ",
+    "Aaj ka briefing do", cfg.google_connected && "What's on my schedule today?", pcOk && "Open Chrome", pcOk && "Find my latest PDF", "Add a reminder in 30 minutes", "Save a note: ",
   ].filter(Boolean) as string[];
 
   return (
@@ -99,7 +99,7 @@ export default function Chat() {
             </div>
           ) : msgs.map((m) => <Message key={m.id} m={m} />)}
           {interim && <div className="flex justify-end"><p className="max-w-[85%] rounded-2xl rounded-br-md border border-dashed border-primary/50 px-4 py-2 text-sm italic text-muted">{interim}…</p></div>}
-          {busy && (
+          {busy && !msgs.some((m) => m.streaming) && (
             <div className="flex items-center gap-2.5" data-testid="working">
               <span className="grid h-8 w-8 place-items-center rounded-full bg-primary-soft text-primary-text" aria-hidden><Sparkles size={16} /></span>
               <div className="flex items-center gap-2 rounded-2xl rounded-tl-md border border-line bg-card px-4 py-2.5 text-sm text-muted shadow-card">
