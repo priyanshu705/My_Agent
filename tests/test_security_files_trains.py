@@ -78,12 +78,17 @@ def test_same_name_in_the_home_folder_does_not_shadow_an_added_folder(monkeypatc
 def test_folder_setting_accepts_real_folders_only(monkeypatch, tmp_path):
     monkeypatch.setattr(setup_api, "ENV_FILE", tmp_path / ".env")
     monkeypatch.setenv("FILE_ROOTS", "")
+    # On Windows pytest's tmp_path is inside AppData\Local\Temp, which is refused on purpose: point AppData elsewhere
+    appdata = tmp_path / "appdata"
+    (appdata / "Google").mkdir(parents=True)
+    monkeypatch.setenv("LOCALAPPDATA", str(appdata))
+    monkeypatch.setenv("APPDATA", str(appdata))
     client = TestClient(main.app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8000")
 
     def save(value):
         return client.post("/api/setup", json={"values": {"FILE_ROOTS": value}}, headers={"x-agent-setup": "1"})
 
-    for bad in ("relative\\folder", str(tmp_path / "missing"), "C:\\", "C:\\Windows", "\\\\server\\share"):
+    for bad in ("relative\\folder", str(tmp_path / "missing"), "C:\\", "C:\\Windows", "\\\\server\\share", str(appdata / "Google")):
         assert save(bad).status_code == 400, bad
     work = tmp_path / "my work"
     work.mkdir()
