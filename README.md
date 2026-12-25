@@ -161,7 +161,7 @@ Not added on purpose: playwright-mcp. The agent already has its own Playwright t
 | What | Where | How |
 |---|---|---|
 | Security rules: login, access from other computers, approval before risky actions, allowed files | `tests/test_security*.py` | PyTest |
-| Which tool the agent picks for a request | `tests/test_agent_router.py` | Python script with a mock AI |
+| Calls to the AI: tool calls, and the switch to Gemini when the first AI service fails | `tests/test_agent_router.py` | Python script with a mock AI server |
 | Screens and buttons, phone sizes, accessibility | `web/e2e/` | Playwright scripts; results in [docs](docs) |
 
 GitHub Actions runs the first two on every push, checks that both versions of the web page build, and scans for secrets.
