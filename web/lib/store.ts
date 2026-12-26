@@ -30,6 +30,9 @@ function cleanSettings(raw: unknown): Settings {
     wake: bool(r.wake, d.wake), wakeWord: str(r.wakeWord, d.wakeWord, 40).toLowerCase(), theme };
 }
 
+/** The app's own page on the PC itself: it opens without a PIN, so there is no sign-in to end. */
+export const isThisPc = (mode: Mode) => mode === "local" && typeof location !== "undefined" && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+
 export function applyTheme(theme: Theme) {
   if (typeof document === "undefined") return;
   const t = theme === "system" ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : theme;
@@ -52,7 +55,7 @@ interface State {
   dash: Dash; pcOnline: boolean; toasts: Toast[]; convoActive: boolean;
   memory: Memory | null; memoryUnsupported: boolean; draft: string;
   view: View; sidebarOpen: boolean;
-  init(): Promise<void>; login(pin: string): Promise<void>; logout(): void;
+  init(): Promise<void>; login(pin: string): Promise<void>; logout(): Promise<void>;
   send(text: string): Promise<void>; confirm(approved: boolean): Promise<void>; resetChat(): Promise<void>;
   newChat(): void; openSession(id: string): Promise<void>; deleteSession(id: string): Promise<void>; deleteAllSessions(): Promise<void>;
   refreshSessions(): Promise<void>; refreshDash(): Promise<void>; refreshStatus(): Promise<void>; loadMemory(): Promise<void>;
@@ -197,17 +200,26 @@ export const useStore = create<State>((set, get) => {
   };
   const startTimers = () => {
     stopTimers(); // single place that creates the background timers, so login/reload can never stack them
-    dashTimer = setInterval(() => { if (get().authed) { void get().refreshDash(); void get().refreshStatus(); } }, 20000);
+    dashTimer = setInterval(() => { if (get().authed && !document.hidden) { void get().refreshDash(); void get().refreshStatus(); } }, 20000);
+    // The server counts a reminder as delivered only after this page says it was shown, so a lost answer loses nothing.
+    let seen = ls.get<string[]>("seenReminders", []); if (!Array.isArray(seen)) seen = [];
+    let report: string[] = [];
     remindTimer = setInterval(async () => {
       if (!get().authed) return;
       try {
-        const r = await api<{ due: string[]; notices: string[] }>("/api/reminders/due", { timeout: 10000 });
-        for (const t of r.due || []) {
+        const sent = report;
+        const r = await api<{ items: { key: string; text: string }[]; notices: string[] }>("/api/reminders/poll", { method: "POST", json: { seen: sent }, timeout: 10000 });
+        report = [];
+        for (const { key, text: t } of r.items || []) {
+          report.push(key);
+          if (seen.includes(key)) continue; // still listed for the other devices
+          seen = [...seen, key].slice(-200); ls.set("seenReminders", seen);
           set((s) => ({ msgs: [...s.msgs, { id: uid(), role: "bot", text: "Reminder: " + t, at: nowHM() }] }));
           get().toast("Reminder: " + t, true);
           if ("Notification" in window && Notification.permission === "granted") new Notification("Reminder", { body: t });
           void speakReply("Reminder: " + t);
         }
+        if (report.length) { const k = report; report = []; void api("/api/reminders/poll", { method: "POST", json: { seen: k }, timeout: 10000 }).catch(() => { report = k; }); }
         for (const t of r.notices || []) get().toast(t, true); // scheduled WhatsApp results, restored data files
       } catch {}
     }, 30000);
@@ -388,7 +400,13 @@ export const useStore = create<State>((set, get) => {
         startTimers();
       } catch (e: any) { set({ loggingIn: false, loginError: e?.message || "Sign-in failed." }); }
     },
-    logout: () => { gen++; reqId++;setToken(""); voice.stop(); voice.stopListening(); stopActivity(); stopJob(); stopTimers(); stopWakeLoops(); set({ authed: false, msgs: [], convoActive: false, ui: "idle", view: "overview" }); },
+    logout: async () => {
+      // The server must end the sign-in too: it also keeps a cookie that this page cannot delete.
+      let ended = true;
+      try { await api("/api/logout", { method: "POST", timeout: 10000 }); } catch (e) { ended = e instanceof AuthError; }
+      gen++; reqId++; setToken(""); voice.stop(); voice.stopListening(); stopActivity(); stopJob(); stopTimers(); stopWakeLoops(); set({ authed: false, msgs: [], convoActive: false, busy: false, ui: "idle", view: "overview",
+        loginError: ended ? "" : "The server could not be reached, so this device may still be signed in. Connect and sign out again." });
+    },
 
     refreshSessions: async () => { try { const r = await api<{ sessions: Session[] }>("/api/sessions"); set({ sessions: r.sessions }); } catch {} },
     refreshDash: async () => {
@@ -507,7 +525,7 @@ export const useStore = create<State>((set, get) => {
 
     addTodo: async (t) => { await api("/api/todos", { method: "POST", json: { text: t } }); await get().refreshDash(); },
     toggleTodo: async (i) => {
-      try { await api(`/api/todos/${i}/toggle`, { method: "POST" }); }
+      try { const seen = get().dash.todos.find((t) => t.i === i)?.task ?? ""; await api(`/api/todos/${i}/toggle?expect=${encodeURIComponent(seen)}`, { method: "POST" }); }
       catch { get().toast("Could not update the task. It was not changed.", true); void get().refreshStatus(); return; }
       await get().refreshDash();
     },

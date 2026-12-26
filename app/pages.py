@@ -47,6 +47,6 @@ def no_ui_html(url: str) -> str:
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>My_Agent</title><style>""" + BASE_CSS + """
 .card{max-width:560px}</style></head><body><main class="card">
 <h1>The agent is running, but its web UI is not built yet</h1>
-<p>Run <code>run.bat</code> again (it builds the UI once, needs Node.js 18+), or in the <code>web</code> folder run
+<p>Run <code>run.bat</code> again (it builds the UI once, needs Node.js 20.9+), or in the <code>web</code> folder run
 <code>npm install</code> then <code>npm run build:local</code>, and refresh this page.</p>
 <p>You can also use the hosted UI: <a href="%s">%s</a></p></main></body></html>""" % (url, url))

@@ -9,8 +9,10 @@ WhatsApp changes its web page often; if something stops working, the selectors
 at the top of this file are the place to update.
 """
 
+import logging
 import os
 import re
+import secrets
 import threading
 import time
 from collections import deque
@@ -28,6 +30,7 @@ DEBUG_SHOT = ROOT / "data" / "wa_debug.png"
 SCHEDULE_FILE = ROOT / "data" / "wa_scheduled.json"
 WA_URL = os.getenv("WA_URL", "https://web.whatsapp.com")
 
+log = logging.getLogger("agent")
 MIN_GAP_SECONDS = 5
 MAX_PER_HOUR = 30
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".mp4", ".3gp", ".mov"}
@@ -250,6 +253,30 @@ def _attach_file(page, path: Path, caption: str):
     send.click()
 
 
+MARK_LAST_JS = "() => { const o = document.querySelectorAll('#main .message-out'); window.__agentLast = o[o.length - 1] || null; }"
+# The newest outgoing message, if it is a new one: does it hold our text, and is it still waiting (clock symbol)?
+SENT_JS = """(text) => {
+  const o = document.querySelectorAll('#main .message-out'), last = o[o.length - 1];
+  if (!last || last === window.__agentLast) return 'no';
+  const plain = s => (s || '').toLowerCase().replace(/[^\\p{L}\\p{N}]+/gu, '');
+  if (!plain(last.innerText).includes(plain(text).slice(0, 60))) return 'no';
+  return last.querySelector('[data-icon="msg-time"]') ? 'waiting' : 'sent';
+}"""
+
+
+def _wait_sent(page, text: str, seconds: float = 15) -> str:
+    end, state = time.time() + seconds, "no"
+    while time.time() < end:
+        try:
+            state = page.evaluate(SENT_JS, text)
+        except Exception:
+            state = "no"
+        if state == "sent":
+            break
+        page.wait_for_timeout(500)
+    return state
+
+
 def _do_send(target: dict, message: str = "", file_path: str = "") -> str:
     page = _launch()
     status = _ready(page)
@@ -260,16 +287,23 @@ def _do_send(target: dict, message: str = "", file_path: str = "") -> str:
         return "WhatsApp Web did not load. Check your internet connection."
     _check_rate()
     title = _open_chat(page, target)
+    page.evaluate(MARK_LAST_JS)
     if file_path:
         _attach_file(page, Path(file_path), message)
     else:
         box = _first(page, "compose", 5000)
         _type_message(page, box, message)
         page.keyboard.press("Enter")
-    page.wait_for_timeout(1500)
     _sent_times.append(time.time())
     what = f"file {Path(file_path).name}" if file_path else "message"
-    return f"WhatsApp {what} sent: {target.get('label') or title}."
+    who = target.get("label") or title
+    state = _wait_sent(page, message, 60 if file_path else 15)
+    if state == "sent":
+        return f"WhatsApp {what} sent: {who}."
+    if state == "waiting":
+        return f"WhatsApp has the {what} for {who} but it has not gone out yet. Do not send it again: it goes when the connection is back."
+    _debug(page)
+    return f"I pressed send for the {what} to {who}, but could not see it in the chat. Do not send it again; ask the user to check the chat first."
 
 
 def _do_unread(limit: int) -> str:
@@ -511,30 +545,67 @@ def pop_notices() -> list[str]:
     return out
 
 
+STUCK_AFTER = 600  # seconds: a send that started this long ago was cut off (crash, power loss)
+
+
+def max_late_minutes() -> int:
+    try:
+        return max(1, int(os.getenv("WA_MAX_LATE_MINUTES", "60")))
+    except ValueError:
+        return 60
+
+
+def _claim_due() -> list[dict]:
+    """Take the messages to send now. Late ones are not sent, and cut-off ones are never repeated: the user is told instead."""
+    now = local_now()
+    stamp = now.strftime("%Y-%m-%d %H:%M")
+    due, changed = [], False
+    with _lock:
+        items = _load_sched()
+        for i in items:
+            who = recipient_name(i["to"])
+            if i["status"] == "sending" and time.time() - i.get("started", 0) > STUCK_AFTER:
+                i["status"] = "unclear"
+                _notices.append(f"The scheduled WhatsApp to {who} ({i['due']}) was interrupted. It may or may not have gone out: please check the chat.")
+            elif i["status"] == "pending" and i["due"] <= stamp:
+                late = (now - datetime.strptime(i["due"], "%Y-%m-%d %H:%M")).total_seconds() / 60
+                if late > max_late_minutes():
+                    i["status"] = "missed"
+                    _notices.append(f"The WhatsApp to {who} planned for {i['due']} was not sent, because the PC was off or busy at that time.")
+                else:
+                    i.update(status="sending", started=time.time(), id=i.get("id") or secrets.token_hex(6))
+                    due.append(dict(i))
+            else:
+                continue
+            changed = True
+        if changed:
+            _save_sched(items)
+    return due
+
+
+def _scheduler_tick() -> None:
+    for i in _claim_due():
+        if i.get("file"):
+            result = whatsapp_send_file(i["to"], i["file"], i["message"])
+        else:
+            result = whatsapp_send(i["to"], i["message"])
+        ok = result.startswith("WhatsApp") and " sent:" in result
+        with _lock:
+            items = _load_sched()
+            for j in items:
+                if j.get("id") == i["id"]:
+                    j["status"] = "sent" if ok else "unclear" if "Do not send it again" in result else "failed"
+            _save_sched(items)
+        _notices.append(("Scheduled WhatsApp: " if ok else "Scheduled WhatsApp, please check: ") + result)
+
+
 def _scheduler_loop():
     while True:
         time.sleep(30)
-        now = local_now().strftime("%Y-%m-%d %H:%M")
-        with _lock:
-            items = _load_sched()
-            due = [i for i in items if i["status"] == "pending" and i["due"] <= now]
-            for i in due:
-                i["status"] = "sending"
-            if due:
-                _save_sched(items)
-        for i in due:
-            if i.get("file"):
-                result = whatsapp_send_file(i["to"], i["file"], i["message"])
-            else:
-                result = whatsapp_send(i["to"], i["message"])
-            ok = result.startswith("WhatsApp") and " sent:" in result
-            with _lock:
-                items = _load_sched()
-                for j in items:
-                    if j["due"] == i["due"] and j["to"] == i["to"] and j["status"] == "sending":
-                        j["status"] = "sent" if ok else "failed"
-                _save_sched(items)
-            _notices.append(("Scheduled WhatsApp: " if ok else "Scheduled WhatsApp fail hua: ") + result)
+        try:
+            _scheduler_tick()
+        except Exception:  # one bad round must not stop all later messages
+            log.exception("scheduled WhatsApp round failed")
 
 
 def start_scheduler():

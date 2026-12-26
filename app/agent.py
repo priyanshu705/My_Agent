@@ -101,6 +101,8 @@ MAX_STEPS = 16  # web forms need more than a handful of tool calls
 # Google retires models without much notice (gemini-2.5-flash already 404s), so never rely on a single name.
 GEMINI_FALLBACKS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-flash-latest"]
 MAX_HISTORY = 40
+ASK_SECONDS = 1800  # an approval question is open this long (the cloud version uses the same time)
+MAX_SESSIONS = 200
 CHAT_DEADLINE = float(os.getenv("CHAT_DEADLINE", "120"))  # seconds for one whole chat turn
 log = logging.getLogger("agent")
 
@@ -230,6 +232,7 @@ class Agent:
         """One user turn. emit(event_dict), if given, receives live 'delta' (reply text) and 'action' events."""
         with self._lock(session_id):
             s = self._session(session_id)
+            self._expire(s)
             if s.get("pending"):
                 answer = yes_no(text)
                 if answer is not None:
@@ -250,6 +253,8 @@ class Agent:
 
     def _confirm(self, session_id: str, approved: bool, confirm_id: str, emit=None) -> dict:
         s = self._session(session_id)
+        if self._expire(s):
+            return {"reply": "That question is too old, so nothing was done. Please ask again.", "actions": [], "error": True}
         p = s.get("pending")
         if not p:
             return {"reply": "There is nothing waiting for confirmation.", "actions": []}
@@ -286,7 +291,12 @@ class Agent:
     def pending_ask(self, session_id: str):
         """The question still waiting for confirm/cancel, so a reloaded UI can show it again."""
         p = (self.sessions.get(session_id) or {}).get("pending")
-        return dict(p["ask"]) if p and p.get("ask") else None
+        return dict(p["ask"]) if p and p.get("ask") and time.time() - p.get("at", 0) <= ASK_SECONDS else None
+
+    def forget(self, session_id: str) -> None:
+        """The chat was deleted: drop it, and keep no summary."""
+        with self._lock(session_id):
+            self.sessions.pop(session_id, None)
 
     # ---------- internals ----------
     def _lock(self, sid: str) -> threading.RLock:
@@ -294,7 +304,37 @@ class Agent:
             return self._locks.setdefault(sid, threading.RLock())
 
     def _session(self, sid: str) -> dict:
-        return self.sessions.setdefault(sid, {"contents": [], "pending": None, "groups": set(), "summary": "", "query": ""})
+        s = self.sessions.get(sid)
+        if s is None:
+            if len(self.sessions) >= MAX_SESSIONS:  # drop the oldest chats nobody is being asked in; they load again when needed
+                for old in [k for k, v in list(self.sessions.items()) if not v.get("pending")][: MAX_SESSIONS // 4]:
+                    self.sessions.pop(old, None)
+            s = self.sessions[sid] = {"contents": self._stored(sid), "pending": None, "groups": set(), "summary": "", "query": ""}
+            s["outside"] = bool(s["contents"])  # earlier answers may quote mail or web pages
+        return s
+
+    def _stored(self, sid: str) -> list:
+        """What was said in this chat before a restart, as plain text."""
+        try:
+            rows = self.history(sid) if getattr(self, "history", None) else []
+        except Exception:
+            log.exception("could not load the earlier messages")
+            return []
+        while rows and rows[0]["role"] != "user":
+            rows = rows[1:]
+        return [types.Content(role="user" if r["role"] == "user" else "model", parts=[types.Part.from_text(text=r["text"][:4000])]) for r in rows]
+
+    def _expire(self, s: dict) -> bool:
+        """Close an approval question that nobody answered in time, so a late "confirm" cannot start an old action."""
+        p = s.get("pending")
+        if not p or time.time() - p.get("at", 0) <= ASK_SECONDS:
+            return False
+        for call in p["remaining"]:  # every call needs an answer in the history
+            p["responses"].append(types.Part.from_function_response(
+                name=call.name, response={"result": "The user did not answer in time. Nothing was done."}))
+        s["contents"].append(types.Content(role="user", parts=p["responses"]))
+        s["pending"] = None
+        return True
 
     def _config(self, s: dict | None = None, model: str = ""):
         s = s or {}
@@ -432,7 +472,7 @@ class Agent:
                     p["actions"].append({"tool": call.name, "args": dict(call.args or {}), "result": result})
                     p["responses"].append(types.Part.from_function_response(name=call.name, response={"result": result}))
                     continue
-                p["id"] = secrets.token_urlsafe(16)
+                p["id"], p["at"] = secrets.token_urlsafe(16), time.time()
                 p["ask"] = {"reply": question, "confirm": {"id": p["id"], "tool": call.name, "args": shown}}
                 s["pending"] = p
                 return {**p["ask"], "actions": p["actions"]}

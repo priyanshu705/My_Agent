@@ -49,6 +49,53 @@ def atomic_write(path: Path, text: str) -> None:
         raise
 
 
+class BodyLimit:
+    """Refuse request bodies that are too large by counting what really arrives. The Content-Length header alone can be
+    missing (chunked uploads) or wrong."""
+
+    def __init__(self, app, limits: dict[str, int], default: int):
+        self.app, self.limits, self.default = app, limits, default
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] in ("GET", "HEAD", "OPTIONS"):
+            return await self.app(scope, receive, send)
+        limit, body, more = self.limits.get(scope["path"], self.default), b"", True
+        while more:
+            msg = await receive()
+            if msg["type"] != "http.request":  # the client went away
+                return
+            body, more = body + msg.get("body", b""), msg.get("more_body", False)
+            if len(body) > limit:
+                await send({"type": "http.response.start", "status": 413, "headers": [(b"content-type", b"application/json")]})
+                return await send({"type": "http.response.body", "body": b'{"detail": "Request too large"}'})
+        sent = False
+
+        async def replay():
+            nonlocal sent
+            if sent:
+                return await receive()
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        await self.app(scope, replay, send)
+
+
+def setup_logging() -> None:
+    """Also keep problems in data/agent.log (3 files of 1 MB at most): with autostart there is no window to see them in."""
+    from logging.handlers import RotatingFileHandler
+    folder = Path(__file__).resolve().parent.parent / "data"
+    root = logging.getLogger()
+    if any(isinstance(h, RotatingFileHandler) for h in root.handlers):
+        return
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        h = RotatingFileHandler(folder / "agent.log", maxBytes=1_000_000, backupCount=2, encoding="utf-8", delay=True)
+    except OSError:
+        return
+    h.setLevel(logging.WARNING)
+    h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    root.addHandler(h)
+
+
 class DataLock:
     """One lock for everything in data/, across threads AND across programs: run.bat and run_agent.bat can run together,
     and without it one would overwrite what the other just saved. Hold it from loading a file until it is saved.

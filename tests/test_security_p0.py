@@ -242,7 +242,7 @@ def test_unreadable_file_is_an_error_not_an_empty_one(monkeypatch, tmp_path):
 def test_the_user_is_told(monkeypatch):
     util._warnings[:] = ["file was damaged"]
     c = TestClient(main.app, client=("127.0.0.1", 50000), base_url="http://localhost:8000")
-    assert "file was damaged" in c.get("/api/reminders/due").json()["notices"]
+    assert "file was damaged" in c.post("/api/reminders/poll", json={}).json()["notices"]
 
 
 # ---------- 6. an expired phone command never runs ----------
@@ -252,6 +252,7 @@ def jobs(monkeypatch):
     monkeypatch.setenv("ACCESS_PIN", "123456")
     monkeypatch.setattr(cloud, "sb", db)
     monkeypatch.setattr(cloud, "rate_ok", lambda *a: True)
+    monkeypatch.setitem(cloud._side_work, "at", 0.0)
     clock = iter(range(0, 10**6, 30))
     monkeypatch.setattr(cloud.time, "sleep", lambda s: next(clock))
     api = TestClient(cloud.app, headers={"Authorization": "Bearer " + cloud.make_token()})

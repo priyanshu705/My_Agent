@@ -6,10 +6,11 @@ the real agent, but it is far less smart than Gemini (no free-form questions).
 
 import secrets
 import re
+import time
 
 from datetime import timedelta
 
-from .agent import NEEDS_CONFIRMATION, TOOL_MAP, describe
+from .agent import ASK_SECONDS, NEEDS_CONFIRMATION, TOOL_MAP, describe
 from .approval import ask_text, yes_no
 from .util import local_now
 from .web_tools import SITES
@@ -103,6 +104,7 @@ class DemoAgent:
     demo = True
 
     def __init__(self):
+        self._asked: dict[str, float] = {}
         self.pending: dict[str, tuple] = {}  # session -> (confirm_id, tool, args, args as shown to the user)
 
     def _run(self, name, args):
@@ -112,7 +114,15 @@ class DemoAgent:
             result = f"Error: {type(e).__name__}"
         return {"reply": result, "actions": [{"tool": name, "args": args, "result": result}]}
 
+    def _drop_old(self, session_id: str) -> None:
+        if session_id in self.pending and time.time() - self._asked.get(session_id, 0) > ASK_SECONDS:
+            self.pending.pop(session_id, None)
+
+    def forget(self, session_id: str) -> None:
+        self.reset(session_id)
+
     def chat(self, session_id: str, text: str) -> dict:
+        self._drop_old(session_id)
         if session_id in self.pending:
             ans = yes_no(text)
             if ans is not None:
@@ -130,6 +140,7 @@ class DemoAgent:
                 shown = {**args, "to": who}
             cid = secrets.token_urlsafe(16)
             self.pending[session_id] = (cid, name, args, shown)
+            self._asked[session_id] = time.time()
             return self._ask(*self.pending[session_id])
         return self._run(name, args)
 
@@ -138,6 +149,7 @@ class DemoAgent:
                 "confirm": {"id": cid, "tool": name, "args": shown}, "actions": []}
 
     def confirm(self, session_id: str, approved: bool, confirm_id: str = "") -> dict:
+        self._drop_old(session_id)
         p = self.pending.get(session_id)
         if not p:
             return {"reply": "Abhi koi kaam confirm karne ke liye pending nahi hai.", "actions": []}
@@ -147,6 +159,7 @@ class DemoAgent:
         return self._run(p[1], p[2]) if approved else {"reply": "Theek hai, cancel kar diya.", "actions": []}
 
     def pending_ask(self, session_id: str):
+        self._drop_old(session_id)
         p = self.pending.get(session_id)
         if not p:
             return None

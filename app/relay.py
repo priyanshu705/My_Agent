@@ -1,7 +1,7 @@
 """PC relay: lets the cloud assistant (phone / anywhere) drive THIS computer.
 
 The PC only makes OUTBOUND HTTPS calls to your cloud app (no open ports, no tunnel):
-  1. logs in with CLOUD_PIN, 2. long-polls /api/pc/poll for jobs, 3. runs them with the local Agent
+  1. logs in with CLOUD_PIN, 2. asks /api/pc/poll for jobs every few seconds, 3. runs them with the local Agent
   (Chrome automation, files, apps), 4. posts progress + the result back.
 Orders, payments and form submissions still stop for your confirmation on the phone.
 
@@ -17,10 +17,13 @@ from pathlib import Path
 import httpx
 from dotenv import load_dotenv
 
+from .reminders import notify
+
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 CLOUD_URL = os.getenv("CLOUD_URL", "").rstrip("/")
 CLOUD_PIN = os.getenv("CLOUD_PIN", "")
+MAX_REPLY = 7900  # the cloud accepts 8000 characters
 
 
 def log(msg: str) -> None:
@@ -94,6 +97,26 @@ class Relay:
         acts = [{"tool": a.get("tool"), "result": str(a.get("result", ""))[:300]} for a in (out.get("actions") or [])][:12]
         return {"job_id": job["id"], "reply": out.get("reply", ""), "actions": acts, "confirm": out.get("confirm")}
 
+    def send_result(self, res: dict) -> bool:
+        """Deliver a job's result. The work is already done, so a lost answer would leave the phone waiting for nothing:
+        shorten it to what the cloud accepts, retry when the connection fails, and as a last resort say that it was refused."""
+        if len(res.get("reply") or "") > MAX_REPLY:
+            res = {**res, "reply": res["reply"][:MAX_REPLY] + " ... (shortened)"}
+        for wait in (0, 2, 5, 10):
+            if self.stop.wait(wait):
+                break
+            try:
+                r = self.call("POST", "/api/pc/result", json=res, timeout=30)
+            except (httpx.HTTPError, RuntimeError) as e:
+                log(f"Could not deliver the result ({type(e).__name__}), trying again")
+                continue
+            if r.status_code == 200:
+                return True
+            if r.status_code < 500 and r.status_code != 429:  # the cloud does not accept this content: repeating it cannot help
+                res = {"job_id": res["job_id"], "reply": "The task ran on the PC, but its answer could not be transferred. Please check the PC."}
+        log(f"Job #{res['job_id']}: the result could not be delivered")
+        return False
+
     def loop(self) -> None:
         log(f"Connecting to {self.base} …")
         self.login()
@@ -101,16 +124,21 @@ class Relay:
         backoff = 1
         while not self.stop.is_set():
             try:
-                r = self.call("GET", "/api/pc/poll", timeout=35)
+                r = self.call("GET", "/api/pc/poll", params={"v": 2}, timeout=35)
                 if r.status_code != 200:
                     raise RuntimeError(f"poll {r.status_code}")
                 backoff = 1
-                job = r.json().get("job")
+                data = r.json()
+                for text in data.get("reminders") or []:  # saved in the cloud, and no page is open to show them
+                    log("Reminder: " + text)
+                    notify(text)
+                job = data.get("job")
                 if not job:
+                    self.stop.wait(min(30, max(0, float(data.get("wait") or 0))))
                     continue
                 log(f"Job #{job['id']}: {job['kind']}")
                 res = self.run_job(job)
-                self.call("POST", "/api/pc/result", json=res, timeout=30)
+                self.send_result(res)
                 log(f"Job #{job['id']} done" + (" (waiting for your confirmation)" if res.get("confirm") else ""))
             except (httpx.HTTPError, RuntimeError) as e:
                 log(f"Connection problem: {e}. Retrying in {backoff}s")

@@ -1,0 +1,32 @@
+# Two checks that run by themselves. GitHub sends an email to the repository owner when one fails.
+name: Watch
+on:
+  schedule:
+    - cron: "17 */3 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cloud-is-up:
+    # Set the repository variable CLOUD_URL (Settings, Secrets and variables, Actions, Variables) to switch this on.
+    if: ${{ vars.CLOUD_URL != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          CLOUD_URL: ${{ vars.CLOUD_URL }}
+        run: |
+          body=$(curl -fsS --retry 3 --retry-delay 20 --retry-all-errors --max-time 30 "${CLOUD_URL%/}/api/ping")
+          echo "$body"
+          echo "$body" | grep -q '"ready": *true' || { echo "The cloud app answers, but its settings are incomplete."; exit 1; }
+  known-vulnerabilities:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.12" }
+      - run: pip install -q pip-audit
+      # CVE-2026-137940 (Pillow): no fixed version exists yet, and Pillow is only used here to save screenshots of this PC.
+      - run: pip-audit -r constraints.txt --no-deps --disable-pip --ignore-vuln CVE-2026-137940
+      - run: pip-audit -r cloud/requirements.txt --no-deps --disable-pip
+      - run: npm audit --audit-level=high
+        working-directory: web

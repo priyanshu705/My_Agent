@@ -21,9 +21,9 @@ echo === 3. Virtual environment .venv
 if not exist .venv\Scripts\activate.bat (python -m venv .venv || (echo [FAIL] could not create .venv & exit /b 1))
 call .venv\Scripts\activate.bat
 echo === 4. pip install -r requirements.txt
-python -m pip install -r requirements.txt || echo [FAIL] requirements.txt install had errors
+call install_packages.bat || echo [FAIL] requirements.txt install had errors
 echo === 5. pip install -r requirements-extra.txt
-python -m pip install -r requirements-extra.txt || echo [FAIL] requirements-extra.txt install had errors
+call install_packages.bat extra || echo [FAIL] requirements-extra.txt install had errors
 echo === 6. Check browser-use and mcp import
 python -c "import browser_use, mcp; print('browser_use and mcp import OK')" || (echo [STOP] extra packages not installed correctly. Flags NOT changed. & exit /b 1)
 echo === 7. uv (needed by Windows-MCP, installed from PyPI into this project's .venv only)

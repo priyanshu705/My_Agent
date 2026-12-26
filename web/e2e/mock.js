@@ -71,7 +71,10 @@ async function install(page, opts = {}) {
     const t = path.match(/^\/api\/todos\/(\d+)\/toggle$/); if (t) { const x = st.todos[+t[1]]; if (x) x.done = !x.done; return J({ ok: true }); }
     if (path === "/api/notes") { st.notes.unshift({ i: st.notes.length, text: body.text, at: iso(now()) }); return J({ ok: true }); }
     if (path === "/api/reminders" && method === "POST") { st.reminders.push({ text: body.text, due: mins(body.minutes) }); return J({ message: `Reminder set for ${body.minutes} minutes from now.` }); }
-    if (path === "/api/reminders/due") return J({ due: [], notices: [] });
+    if (path === "/api/reminders/poll") return J({ items: opts.due || [], notices: [] });
+    if (path === "/api/logout") return J({ ok: true });
+    if (path === "/api/export") return J({ app: "my_agent", version: 1, notes: [] });
+    if (path === "/api/import") return J({ ok: true, message: "Restored 1 items." });
     if (path === "/api/google/start") return J({ url: "https://accounts.example.test/auth" });
     if (path === "/api/chat") {
       const text = String(body.text || ""); const sid = body.session_id; const low = text.toLowerCase();

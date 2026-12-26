@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 from . import memory_tools as mem
 from .pages import LOGIN_HTML
 
-from .util import atomic_write, data_lock, local_now, read_json, write_json
+from .util import RateLimiter, atomic_write, data_lock, local_now, read_json, write_json
 
 ROOT = Path(__file__).resolve().parent.parent
 HISTORY_FILE = ROOT / "data" / "chat_history.json"
@@ -89,6 +89,7 @@ def _check_sid(sid: str) -> str:
     return sid
 
 
+on_delete = None  # set by main.py: called with the id of a deleted chat
 pending_provider = None  # set by main.py: session id -> the question still waiting for confirm/cancel, or None
 
 
@@ -107,7 +108,23 @@ def delete_session(sid: str):
         db = _load()
         db["sessions"].pop(sid, None)
         _save(db)
+    if on_delete:
+        on_delete(sid)  # the running agent must not keep a deleted chat in its memory
     return {"ok": True}
+
+
+def recent_messages(sid: str, limit: int = 20) -> list[dict]:
+    """The last stored messages of a chat, so the agent still knows the conversation after a restart."""
+    s = _load()["sessions"].get(sid) or {}
+    return [{"role": m["role"], "text": m["text"]} for m in s.get("messages", [])[-limit:] if m.get("text")]
+
+
+def clear_messages(sid: str) -> None:
+    with _lock:
+        db = _load()
+        if sid in db["sessions"]:
+            db["sessions"][sid]["messages"] = []
+            _save(db)
 
 
 # ---------------------------------------------------------------- live activity
@@ -386,12 +403,12 @@ def dash_mail():
 
 
 class TextIn(BaseModel):
-    text: str
+    text: str = Field(max_length=5000)
 
 
 class ReminderIn(BaseModel):
-    text: str
-    minutes: int = 10
+    text: str = Field(min_length=1, max_length=1000)
+    minutes: int = Field(default=10, ge=1, le=60 * 24 * 366)
 
 
 @router.post("/api/todos")
@@ -403,11 +420,10 @@ def todo_add(body: TextIn):
 
 
 @router.post("/api/todos/{i}/toggle")
-def todo_toggle(i: int):
+def todo_toggle(i: int, expect: str = ""):
     with mem._lock:
         db = mem._load()
-        if not 0 <= i < len(db["todos"]):
-            raise HTTPException(404, "no such todo")
+        _check(db["todos"], i, expect, "task")
         db["todos"][i]["done"] = not db["todos"][i]["done"]
         mem._save(db)
     return {"ok": True}
@@ -436,6 +452,8 @@ TOKEN_DAYS = 30
 MIN_PIN_LEN = 6
 _fails: dict[str, tuple[int, float, int]] = {}  # ip -> (count, locked_until, strikes)
 _tokens: dict[str, float] | None = None
+LOGIN_WINDOW, LOGIN_PER_IP, LOGIN_TOTAL = 900, 10, 40  # tries in 15 minutes: from one address, and from everywhere together
+_tries = RateLimiter()  # counts before the PIN is looked at, so simultaneous guesses cannot slip past
 
 
 def lan_ip() -> str:
@@ -535,11 +553,21 @@ def _bearer(request: Request) -> str:
     return request.cookies.get("agent_auth", "")
 
 
+def lan_http_allowed() -> bool:
+    return os.getenv("ALLOW_LAN_HTTP", "0") == "1"
+
+
 async def guard(request: Request, call_next):
     """PC itself: always allowed. Anyone else: only with a valid login token."""
     if request.method == "OPTIONS" or is_local(request):
         return await call_next(request)
     path = request.url.path
+    if (request.client.host if request.client else "") not in LOCAL_HOSTS and request.url.scheme != "https" and not lan_http_allowed():
+        # Straight from the network means plain HTTP: anyone on the same Wi-Fi could read the PIN. The tunnel program connects
+        # from this PC. Uvicorn may replace that address with the phone's, but then it also sets https from the tunnel's
+        # headers, and it believes such headers only when they come from this PC.
+        return JSONResponse({"detail": "This connection is not encrypted, so sign-in is off. On the PC start run_online.bat and open the https link it shows."},
+                            status_code=403)
     pin = _pin()
     if not pin or len(pin) < MIN_PIN_LEN:
         msg = ("Remote access is disabled. Set an ACCESS_PIN of at least %d characters in .env." % MIN_PIN_LEN)
@@ -560,7 +588,7 @@ def ping():
 
 
 class LoginIn(BaseModel):
-    pin: str
+    pin: str = Field(max_length=200)
 
 
 @router.post("/api/login")
@@ -569,6 +597,8 @@ def login(body: LoginIn, request: Request):
     count, until, strikes = _fails.get(ip, (0, 0.0, 0))
     if until > time.time():
         raise HTTPException(429, f"Too many failed attempts. Try again in {int(until - time.time())} seconds.")
+    if not (_tries.allow(ip, LOGIN_PER_IP, LOGIN_WINDOW) and _tries.allow("*", LOGIN_TOTAL, LOGIN_WINDOW)):
+        raise HTTPException(429, "Too many sign-in attempts. Try again in 15 minutes.")
     pin = _pin()
     if pin and len(pin) >= MIN_PIN_LEN and hmac.compare_digest(body.pin.strip().encode(), pin.encode()):
         _fails.pop(ip, None)
@@ -590,9 +620,9 @@ def login(body: LoginIn, request: Request):
 
 @router.post("/api/logout")
 def logout(request: Request):
-    tok = _bearer(request)
     with _token_lock:
-        _load_tokens().pop(tok, None)
+        for tok in (_bearer(request), request.cookies.get("agent_auth", "")):
+            _load_tokens().pop(tok, None)
         _save_tokens()
     resp = JSONResponse({"ok": True})
     resp.delete_cookie("agent_auth")

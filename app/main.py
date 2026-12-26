@@ -2,6 +2,7 @@
 python -m uvicorn app.main:app --port 8000
 """
 
+import contextlib
 import os
 import threading
 from pathlib import Path
@@ -19,13 +20,25 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
 from . import dashboard, setup_api, tts_edge, tts_gemini, tts_local, wakeword  # noqa: E402
-from .memory_tools import pop_due_reminders  # noqa: E402
+from . import backup, memory_tools, reminders  # noqa: E402
 from .pages import no_ui_html  # noqa: E402
-from .util import RateLimiter, pop_warnings  # noqa: E402
+from .util import BodyLimit, RateLimiter, pop_warnings, setup_logging  # noqa: E402
 from .whatsapp_tools import pop_notices, start_scheduler  # noqa: E402
 
-app = FastAPI(title="My_Agent")
+
+
+@contextlib.asynccontextmanager
+async def lifespan(_app):
+    """Work that belongs to the running server only (not to run_agent.bat or the tests, which just import this file)."""
+    setup_logging()
+    reminders.start()
+    yield
+
+
+app = FastAPI(title="My_Agent", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+MAX_BODY, MAX_IMPORT = 64_000, 5_000_000
 SESSION_ID = r"^[A-Za-z0-9_-]{1,64}$"
+app.add_middleware(BodyLimit, limits={"/api/import": MAX_IMPORT}, default=MAX_BODY)  # added first = runs after the sign-in check
 _limiter = RateLimiter()
 # path -> (max requests per minute for remote clients, for the PC itself)
 _LIMITS = {"/api/chat": (20, 60), "/api/chat/stream": (20, 60), "/api/confirm/stream": (30, 60), "/api/confirm": (30, 60), "/api/tts": (20, 60), "/api/reset": (20, 60)}
@@ -36,7 +49,7 @@ async def limits(request: Request, call_next):
     """Cap request body size and request rate on the expensive endpoints."""
     if request.method == "POST":
         try:
-            if int(request.headers.get("content-length") or 0) > 64_000:
+            if int(request.headers.get("content-length") or 0) > (MAX_IMPORT if request.url.path == "/api/import" else MAX_BODY):
                 return JSONResponse({"detail": "Request too large"}, status_code=413)
         except ValueError:
             return JSONResponse({"detail": "Bad Content-Length"}, status_code=400)
@@ -96,8 +109,6 @@ def agent():
     if _agent is None:
         with _agent_lock:
             if _agent is None:
-                from . import safety
-                safety.harden()
                 from .agent import Agent
                 if demo_mode():
                     from .demo_agent import DemoAgent
@@ -108,6 +119,7 @@ def agent():
                     except RuntimeError as e:
                         raise HTTPException(500, str(e))
                 dashboard.install_activity_hook(new)
+                new.history = dashboard.recent_messages
                 _agent = new
     return _agent
 
@@ -188,7 +200,7 @@ def config():
         "voice_engine": setup_api.current_engine(),
         "wake_engine": "oww" if wakeword.enabled() else "browser",
         "google_connected": google_connected(),
-        "phone_url": f"http://{dashboard.lan_ip()}:8000" if os.getenv("ACCESS_PIN") else "",
+        "phone_url": f"http://{dashboard.lan_ip()}:8000" if os.getenv("ACCESS_PIN") and dashboard.lan_http_allowed() else "",
         "tunnel_url": dashboard.tunnel_url(),
         "ui_url": ui_url(),
         "model": model_name(),
@@ -328,6 +340,7 @@ def confirm_stream(body: ConfirmIn):
 @app.post("/api/reset")
 def reset(body: ResetIn):
     agent().reset(body.session_id)
+    dashboard.clear_messages(body.session_id)  # or the old messages would come back as context after a restart
     return {"ok": True}
 
 
@@ -346,9 +359,42 @@ def _pending_ask(session_id: str):
 dashboard.pending_provider = _pending_ask
 
 
-@app.get("/api/reminders/due")
-def due():
-    return {"due": pop_due_reminders(), "notices": pop_notices() + pop_warnings()}
+def _forget_chat(session_id: str) -> None:
+    forget = getattr(_agent, "forget", None)
+    if forget:
+        forget(session_id)
+
+
+dashboard.on_delete = _forget_chat
+
+
+class RemindersIn(BaseModel):
+    seen: list[str] = Field(default=[], max_length=100)  # keys of reminders this page has shown to the user
+
+
+@app.post("/api/reminders/poll")
+def reminders_poll(body: RemindersIn):
+    """Due reminders and server messages for an open page. A reminder counts as delivered only once a page reports it as
+    seen; for ten minutes the other open pages get it too. A POST, so that no other website can trigger it."""
+    memory_tools.mark_seen(body.seen)
+    return {"items": memory_tools.due_reminders(), "notices": pop_notices() + pop_warnings()}
+
+
+@app.get("/api/export")
+def export_data():
+    return JSONResponse(backup.collect(), headers={"Content-Disposition": f'attachment; filename="{backup.file_name()}"'})
+
+
+@app.post("/api/import")
+def import_data(body: backup.Copy):
+    return {"ok": True, "message": backup.restore(body)}
+
+
+@app.get("/api/health")
+def health():
+    """Is everything this server needs in place? For a person or a monitoring service that has signed in."""
+    checks = {"data_folder": backup.data_writable(), "ai_configured": not demo_mode(), "web_page": (UI_DIR / "index.html").is_file()}
+    return {"ok": checks["data_folder"], "checks": checks, "last_backup": backup.last_backup()}
 
 
 def _no_ui():

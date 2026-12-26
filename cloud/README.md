@@ -1,7 +1,8 @@
 # My_Agent cloud (Vercel)
 
 Vercel project settings: Root Directory = `cloud`, Framework = Other.
-Environment variables: GEMINI_API_KEY, SUPABASE_SERVICE_KEY, ACCESS_PIN (6+ chars).
+Environment variables: GEMINI_API_KEY, SUPABASE_URL, SUPABASE_SERVICE_KEY, ACCESS_PIN (6+ chars).
+`SUPABASE_URL` can only be left out with an older service key that starts with `eyJ`. `/api/health` (signed in) says whether the database answers.
 Optional: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET.
 
 This project is API-only. The UI is the Next.js app in `web/` (deploy it as its own Vercel project; `API_URL` points it at this one). `index.html` here just redirects there.
@@ -15,7 +16,7 @@ For a new Supabase project, run these in the SQL editor, in this order:
 2. `migrations/20261225_memory_profile.sql`: remembered facts, the booking profile and summaries of past chats. Without
    these three the agent still chats; memory is simply left out.
 
-Set `SUPABASE_URL` as well as `SUPABASE_SERVICE_KEY`. Row Level Security is on with no policies, so only this server (with
+Row Level Security is on with no policies, so only this server (with
 the service key) can read or write the tables. The files only create what is missing.
 
 Sign-in: 5 tries per address and 40 in total every 15 minutes.

@@ -5,7 +5,9 @@ project folder and run setup_google.bat. A token.json is saved after you log in.
 """
 
 import base64
+import html
 import re
+import threading
 from datetime import datetime, timedelta
 from email.mime.text import MIMEText
 from pathlib import Path
@@ -23,7 +25,7 @@ SCOPES = [
 SETUP_MSG = ("Google is not connected yet. Follow the 'Phase 2: Gmail + Calendar setup' steps in the README "
              "aur setup_google.bat chalao.")
 
-_services = {}
+_local = threading.local()  # Google's client is not thread-safe: the dashboard and a chat run at the same time
 
 
 def tz() -> ZoneInfo:
@@ -66,13 +68,14 @@ def is_connected() -> bool:
 
 
 def _service(name: str, version: str):
-    if name not in _services:
+    services = _local.__dict__.setdefault("services", {})
+    if name not in services:
         creds = get_credentials()
         if not creds:
             raise ConnectionError(SETUP_MSG)
         from googleapiclient.discovery import build
-        _services[name] = build(name, version, credentials=creds, cache_discovery=False)
-    return _services[name]
+        services[name] = build(name, version, credentials=creds, cache_discovery=False)
+    return services[name]
 
 
 def _gmail():
@@ -144,17 +147,26 @@ def gmail_search(query: str, max_results: int = 5) -> str:
     return _summaries(query, max_results)
 
 
-def _body_text(payload) -> str:
-    if payload.get("mimeType") == "text/plain" and payload.get("body", {}).get("data"):
-        return base64.urlsafe_b64decode(payload["body"]["data"]).decode("utf-8", "ignore")
-    for part in payload.get("parts", []) or []:
-        text = _body_text(part)
-        if text:
-            return text
-    if payload.get("mimeType") == "text/html" and payload.get("body", {}).get("data"):
-        html = base64.urlsafe_b64decode(payload["body"]["data"]).decode("utf-8", "ignore")
-        return re.sub(r"<[^>]+>", " ", html)
-    return ""
+def _html_text(page: str) -> str:
+    """Readable text of an HTML mail, without its styles, scripts and hidden head."""
+    page = re.sub(r"(?is)<(style|script|head|title)\b.*?</\1\s*>|<!--.*?-->", " ", page)
+    page = re.sub(r"(?i)<(br|/p|/div|/tr|/li|/h\d)\b[^>]*>", "\n", page)
+    text = html.unescape(re.sub(r"<[^>]+>", " ", page))
+    return re.sub(r"\s*\n\s*", "\n", re.sub(r"[ \t\xa0\u200b\u200c\u034f]+", " ", text)).strip()
+
+
+def _body_text(payload: dict) -> str:
+    """The mail's text: the plain version wherever it is, else the HTML version made readable."""
+    found = {"text/plain": "", "text/html": ""}
+
+    def walk(part: dict) -> None:
+        kind, data = (part.get("mimeType") or "").split(";")[0], (part.get("body") or {}).get("data")
+        if kind in found and data and not found[kind] and not part.get("filename"):
+            found[kind] = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", "ignore")
+        for p in part.get("parts") or []:
+            walk(p)
+    walk(payload)
+    return found["text/plain"].strip() or _html_text(found["text/html"])
 
 
 @_safe
@@ -318,7 +330,7 @@ def calendar_update_event(event_id: str, new_start: str = "", new_title: str = "
 
     Args:
         event_id: The event id.
-        new_start: New start 'YYYY-MM-DD HH:MM' (empty = keep).
+        new_start: New start 'YYYY-MM-DD HH:MM', or only 'YYYY-MM-DD' to move an all-day event (empty = keep).
         new_title: New title (empty = keep).
         new_duration_minutes: New length in minutes (0 = keep).
     """
@@ -326,7 +338,19 @@ def calendar_update_event(event_id: str, new_start: str = "", new_title: str = "
     e = cal.events().get(calendarId="primary", eventId=event_id).execute()
     if new_title:
         e["summary"] = new_title
-    if new_start or new_duration_minutes:
+    all_day = "dateTime" not in e.get("start", {})
+    if all_day and new_start and re.fullmatch(r"\d{4}-\d{2}-\d{2}", new_start.strip()):  # move the whole-day event, same length
+        length = datetime.strptime(e["end"]["date"], "%Y-%m-%d") - datetime.strptime(e["start"]["date"], "%Y-%m-%d")
+        first = _parse_dt(new_start)
+        e["start"], e["end"] = {"date": f"{first:%Y-%m-%d}"}, {"date": f"{first + length:%Y-%m-%d}"}
+    elif all_day and new_start:  # it gets a time now
+        st = _parse_dt(new_start)
+        end = st + timedelta(minutes=int(new_duration_minutes) or 60)
+        e["start"] = {"dateTime": st.isoformat(), "timeZone": str(tz())}
+        e["end"] = {"dateTime": end.isoformat(), "timeZone": str(tz())}
+    elif all_day and new_duration_minutes:
+        return "This is an all-day event. Give a start time too, then it gets that length."
+    elif new_start or new_duration_minutes:
         old_st = datetime.fromisoformat(e["start"]["dateTime"].replace("Z", "+00:00"))
         old_en = datetime.fromisoformat(e["end"]["dateTime"].replace("Z", "+00:00"))
         st = _parse_dt(new_start) if new_start else old_st
@@ -364,9 +388,15 @@ def calendar_find_free_time(date: str = "", days: int = 7, min_minutes: int = 60
     """
     now = datetime.now(tz())
     first = (_parse_dt(date) if date else now).replace(hour=0, minute=0, second=0, microsecond=0)
-    busy = []
+    busy, all_day = [], []
     for e in _events_between(first, first + timedelta(days=int(days)), 250):
-        if "dateTime" in e.get("start", {}):
+        free = e.get("transparency") == "transparent"  # shown as "Free" in Google Calendar
+        if "date" in e.get("start", {}):
+            a, b = (datetime.strptime(e[k]["date"], "%Y-%m-%d").replace(tzinfo=tz()) for k in ("start", "end"))
+            all_day.append(f"{e.get('summary', '(no title)')} ({a:%a %d %b}{', marked as free' if free else ', counted as busy'})")
+            if not free:
+                busy.append((a, b))
+        elif not free and "dateTime" in e.get("start", {}):
             busy.append((datetime.fromisoformat(e["start"]["dateTime"].replace("Z", "+00:00")).astimezone(tz()),
                          datetime.fromisoformat(e["end"]["dateTime"].replace("Z", "+00:00")).astimezone(tz())))
     busy.sort()
@@ -383,9 +413,10 @@ def calendar_find_free_time(date: str = "", days: int = 7, min_minutes: int = 60
             cur = max(cur, be)
         if (end - cur).total_seconds() >= min_minutes * 60:
             slots.append((cur, end))
+    note = "\nAll-day events: " + "; ".join(all_day[:10]) if all_day else ""
     if not slots:
-        return "No free slot found in this range."
-    return "Free slots:\n" + "\n".join(f"- {a:%a %d %b}: {a:%I:%M %p} - {b:%I:%M %p}" for a, b in slots[:20])
+        return "No free slot found in this range." + note
+    return "Free slots:\n" + "\n".join(f"- {a:%a %d %b}: {a:%I:%M %p} - {b:%I:%M %p}" for a, b in slots[:20]) + note
 
 
 GOOGLE_TOOLS = [gmail_list_unread, gmail_search, gmail_read, find_email_address, gmail_create_draft, gmail_send,

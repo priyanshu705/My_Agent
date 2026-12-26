@@ -106,7 +106,7 @@ def c_ui(ci: bool):
     if not (ROOT / "web" / "out" / "index.html").exists():
         if ci:
             raise Skip("UI is built in the web job on CI")
-        raise AssertionError("web/out is missing. Run build_ui.bat (needs Node.js 20).")
+        raise AssertionError("web/out is missing. Run build_ui.bat (needs Node.js 20.9+).")
     return "web/out/index.html"
 
 

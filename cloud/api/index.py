@@ -6,7 +6,8 @@ PC-only tools (open apps, volume, WhatsApp...) stay on the PC agent; the UI swit
 Env vars (Vercel -> Settings -> Environment Variables):
   GEMINI_API_KEY, SUPABASE_SERVICE_KEY, ACCESS_PIN (6+ chars)
   optional: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI, GEMINI_MODEL,
-            AGENT_NAME, USER_NAME, TIMEZONE, SUPABASE_URL
+            AGENT_NAME, USER_NAME, TIMEZONE
+  SUPABASE_URL is required with the new sb_secret_... keys; an older (eyJ...) service key already names its project.
 """
 
 import base64
@@ -28,7 +29,6 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, HTMLResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
-SUPABASE_URL = os.getenv("SUPABASE_URL", "https://pvaggqiweqsyzurxbzhe.supabase.co").rstrip("/")
 MIN_PIN = 6
 TOKEN_DAYS = 30
 MAX_HISTORY = 14
@@ -36,7 +36,40 @@ TZ = ZoneInfo(os.getenv("TIMEZONE", "Asia/Kolkata"))
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models/"
 
 ROOT = Path(__file__).resolve().parent.parent
-app = FastAPI(title="My_Agent cloud")
+
+
+class BodyLimit:
+    """Refuse request bodies that are too large by counting what really arrives. The Content-Length header alone can be
+    missing (chunked uploads) or wrong."""
+
+    def __init__(self, app, limits: dict[str, int], default: int):
+        self.app, self.limits, self.default = app, limits, default
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] in ("GET", "HEAD", "OPTIONS"):
+            return await self.app(scope, receive, send)
+        limit, body, more = self.limits.get(scope["path"], self.default), b"", True
+        while more:
+            msg = await receive()
+            if msg["type"] != "http.request":  # the client went away
+                return
+            body, more = body + msg.get("body", b""), msg.get("more_body", False)
+            if len(body) > limit:
+                await send({"type": "http.response.start", "status": 413, "headers": [(b"content-type", b"application/json")]})
+                return await send({"type": "http.response.body", "body": b'{"detail": "Request too large"}'})
+        sent = False
+
+        async def replay():
+            nonlocal sent
+            if sent:
+                return await receive()
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        await self.app(scope, replay, send)
+
+
+app = FastAPI(title="My_Agent cloud", docs_url=None, redoc_url=None, openapi_url=None)  # no public map of the API
+app.add_middleware(BodyLimit, limits={"/api/import": 4_000_000}, default=64_000)  # added first = runs after the sign-in check
 _http = httpx.Client(timeout=25)
 import logging
 log = logging.getLogger("agent")
@@ -52,6 +85,20 @@ def now() -> datetime:
 
 # ------------------------------------------------------------------ Supabase (PostgREST)
 
+def supabase_url() -> str:
+    """The project's address: SUPABASE_URL, or the project named inside an older JWT service key. There is no built-in
+    default on purpose, because the key would then be sent to somebody else's project."""
+    url = env("SUPABASE_URL").rstrip("/")
+    if url:
+        return url
+    try:
+        part = env("SUPABASE_SERVICE_KEY").split(".")[1]
+        ref = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))).get("ref", "")
+    except (IndexError, ValueError, AttributeError):
+        return ""
+    return f"https://{ref}.supabase.co" if re.fullmatch(r"[a-z0-9]{15,30}", str(ref)) else ""
+
+
 def _sb_headers(extra: dict | None = None) -> dict:
     key = env("SUPABASE_SERVICE_KEY")
     h = {"apikey": key, "Authorization": "Bearer " + key, "Content-Type": "application/json"}
@@ -62,7 +109,10 @@ def _sb_headers(extra: dict | None = None) -> dict:
 def sb(method: str, table: str, params: dict | None = None, body=None, prefer: str = "return=representation"):
     if not env("SUPABASE_SERVICE_KEY"):
         raise HTTPException(500, "SUPABASE_SERVICE_KEY is not set in Vercel.")
-    r = _http.request(method, f"{SUPABASE_URL}/rest/v1/{table}", params=params, headers=_sb_headers({"Prefer": prefer}),
+    base = supabase_url()
+    if not base:
+        raise HTTPException(500, "SUPABASE_URL is not set in Vercel. Copy it from Supabase, Settings, API.")
+    r = _http.request(method, f"{base}/rest/v1/{table}", params=params, headers=_sb_headers({"Prefer": prefer}),
                       content=json.dumps(body) if body is not None else None)
     if r.status_code >= 400:
         raise HTTPException(502, f"Database error: {r.text[:200]}")
@@ -86,18 +136,42 @@ def _secret() -> bytes:
 
 
 def make_token() -> str:
-    exp = str(int(time.time()) + TOKEN_DAYS * 86400)
-    sig = hmac.new(_secret(), exp.encode(), hashlib.sha256).hexdigest()
-    return base64.urlsafe_b64encode(f"{exp}.{sig}".encode()).decode()
+    body = f"{int(time.time()) + TOKEN_DAYS * 86400}.{secrets.token_hex(12)}"  # expiry and this sign-in's own number
+    sig = hmac.new(_secret(), body.encode(), hashlib.sha256).hexdigest()
+    return base64.urlsafe_b64encode(f"{body}.{sig}".encode()).decode()
+
+
+def _token_id(tok: str) -> str:
+    """The sign-in number of a genuine, unexpired token, else ""."""
+    try:
+        exp, tid, sig = base64.urlsafe_b64decode(tok.encode()).decode().split(".")
+        good = hmac.new(_secret(), f"{exp}.{tid}".encode(), hashlib.sha256).hexdigest()
+        return tid if hmac.compare_digest(sig, good) and int(exp) > time.time() else ""
+    except Exception:
+        return ""
+
+
+_signed_out: dict[str, tuple[float, bool]] = {}  # sign-in number -> (checked at, signed out?)
+
+
+def _is_signed_out(tid: str) -> bool:
+    """Asked at most every 20 seconds per sign-in, so a sign-out reaches every server within that time."""
+    hit = _signed_out.get(tid)
+    if hit and (hit[1] or time.time() - hit[0] < 20):
+        return hit[1]
+    try:
+        out = kv_get("signedout:" + tid) is not None
+    except HTTPException:
+        return False  # database down: nothing private can be read either, so do not lock the owner out
+    if len(_signed_out) > 500:
+        _signed_out.clear()
+    _signed_out[tid] = (time.time(), out)
+    return out
 
 
 def valid_token(tok: str) -> bool:
-    try:
-        exp, sig = base64.urlsafe_b64decode(tok.encode()).decode().split(".", 1)
-        good = hmac.new(_secret(), exp.encode(), hashlib.sha256).hexdigest()
-        return hmac.compare_digest(sig, good) and int(exp) > time.time()
-    except Exception:
-        return False
+    tid = _token_id(tok)
+    return bool(tid) and not _is_signed_out(tid)
 
 
 def client_ip(req: Request) -> str:
@@ -129,6 +203,11 @@ def check_sid(sid: str) -> str:
     return sid
 
 
+def _bearer(request: Request) -> str:
+    auth = request.headers.get("authorization", "")
+    return auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+
+
 OPEN_PATHS = {"/api/ping", "/api/login", "/api/config", "/api/google/callback"}
 
 
@@ -153,12 +232,11 @@ async def guard(request: Request, call_next):
         return await call_next(request)
     if len(env("ACCESS_PIN")) < MIN_PIN:
         return JSONResponse({"detail": "ACCESS_PIN (6+ characters) is not set on the server."}, status_code=403)
-    tok = request.headers.get("authorization", "")[7:] if request.headers.get("authorization", "").lower().startswith("bearer ") else ""
-    if not valid_token(tok):
+    if not valid_token(_bearer(request)):
         return JSONResponse({"detail": "Login required"}, status_code=401)
     if request.method == "POST":
         try:
-            if int(request.headers.get("content-length") or 0) > 64_000:
+            if int(request.headers.get("content-length") or 0) > (4_000_000 if path == "/api/import" else 64_000):
                 return JSONResponse({"detail": "Request too large"}, status_code=413)
         except ValueError:
             return JSONResponse({"detail": "Bad Content-Length"}, status_code=400)
@@ -172,7 +250,8 @@ async def guard(request: Request, call_next):
 
 @app.get("/api/ping")
 def ping():
-    return {"ok": True, "cloud": True}
+    ready = len(env("ACCESS_PIN")) >= MIN_PIN and bool(env("SUPABASE_SERVICE_KEY") and supabase_url()) and bool(env("GEMINI_API_KEY") or env("LLM_ROUTER_KEY"))
+    return {"ok": True, "cloud": True, "ready": ready}
 
 
 class LoginIn(BaseModel):
@@ -229,18 +308,31 @@ def login(body: LoginIn, request: Request):
 
 
 @app.post("/api/logout")
-def logout():
+def logout(request: Request):
+    """Ends this sign-in for good: a copy of its token stops working too."""
+    tid = _token_id(_bearer(request))
+    kv_set("signedout:" + tid, {})
+    _signed_out[tid] = (time.time(), True)
+    try:  # tokens this old have expired anyway
+        old = (now() - timedelta(days=TOKEN_DAYS + 1)).isoformat()
+        sb("DELETE", "agent_kv", {"key": "like.signedout:*", "updated_at": f"lte.{old}"}, prefer="return=minimal")
+    except HTTPException as e:
+        log.warning("sign-out cleanup failed: %s", e.detail)
     return {"ok": True}
 
 
 @app.get("/api/config")
-def config():
+def config(request: Request):
+    """Open to everyone, so without a sign-in it only says what a new installation is still missing."""
+    if not valid_token(_bearer(request)):
+        return {"cloud": True, "needs_setup": [] if len(env("ACCESS_PIN")) >= MIN_PIN else ["ACCESS_PIN"]}
     return {
         "agent_name": env("AGENT_NAME", "Agent"), "wake_word": env("WAKE_WORD", "hey agent"),
         "user_name": env("USER_NAME", "Om"), "recognition_lang": env("RECOGNITION_LANG", "en-IN"),
         "voice_lang": env("VOICE_LANG", "en-IN"), "has_key": bool(env("GEMINI_API_KEY")),
         "demo": not env("GEMINI_API_KEY"), "google_connected": google_connected(), "google_ready": google_ready(), "cloud": True,
-        "needs_setup": [n for n in ("GEMINI_API_KEY", "SUPABASE_SERVICE_KEY", "ACCESS_PIN") if not env(n)],
+        "needs_setup": [n for n in ("GEMINI_API_KEY", "SUPABASE_SERVICE_KEY", "ACCESS_PIN") if not env(n)]
+                       + ([] if supabase_url() else ["SUPABASE_URL"]),
     }
 
 
@@ -359,14 +451,26 @@ def mail_list(q: str, n: int = 8) -> list[dict]:
     return out
 
 
+def _html_text(page: str) -> str:
+    """Readable text of an HTML mail, without its styles, scripts and hidden head."""
+    page = re.sub(r"(?is)<(style|script|head|title)\b.*?</\1\s*>|<!--.*?-->", " ", page)
+    page = re.sub(r"(?i)<(br|/p|/div|/tr|/li|/h\d)\b[^>]*>", "\n", page)
+    text = html.unescape(re.sub(r"<[^>]+>", " ", page))
+    return re.sub(r"\s*\n\s*", "\n", re.sub(r"[ \t\xa0\u200b\u200c\u034f]+", " ", text)).strip()
+
+
 def _body_text(payload: dict) -> str:
-    if payload.get("mimeType", "").startswith("text/plain") and payload.get("body", {}).get("data"):
-        return base64.urlsafe_b64decode(payload["body"]["data"] + "==").decode("utf-8", "ignore")
-    for part in payload.get("parts", []) or []:
-        t = _body_text(part)
-        if t:
-            return t
-    return ""
+    """The mail's text: the plain version wherever it is, else the HTML version made readable."""
+    found = {"text/plain": "", "text/html": ""}
+
+    def walk(part: dict) -> None:
+        kind, data = (part.get("mimeType") or "").split(";")[0], (part.get("body") or {}).get("data")
+        if kind in found and data and not found[kind] and not part.get("filename"):
+            found[kind] = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", "ignore")
+        for p in part.get("parts") or []:
+            walk(p)
+    walk(payload)
+    return found["text/plain"].strip() or _html_text(found["text/html"])
 
 
 def calendar_events(days: int = 3, n: int = 25) -> list[dict]:
@@ -424,12 +528,12 @@ def dash_mail():
 # ------------------------------------------------------------------ to-do / notes / reminders
 
 class TextIn(BaseModel):
-    text: str
+    text: str = Field(max_length=5000)
 
 
 class ReminderIn(BaseModel):
-    text: str
-    minutes: int = 10
+    text: str = Field(min_length=1, max_length=1000)
+    minutes: int = Field(default=10, ge=1, le=60 * 24 * 366)
 
 
 def fmt_local(iso: str) -> str:
@@ -462,10 +566,9 @@ def todo_add(body: TextIn):
 
 
 @app.post("/api/todos/{i}/toggle")
-def todo_toggle(i: int):
+def todo_toggle(i: int, expect: str = ""):
+    _row("agent_todos", i, "text", expect)
     rows = sb("GET", "agent_todos", {"id": f"eq.{i}", "select": "done"})
-    if not rows:
-        raise HTTPException(404, "no such todo")
     sb("PATCH", "agent_todos", {"id": f"eq.{i}"}, {"done": not rows[0]["done"]})
     return {"ok": True}
 
@@ -483,12 +586,25 @@ def reminder_add(body: ReminderIn):
     return {"message": add_reminder(body.text, body.minutes)}
 
 
-@app.get("/api/reminders/due")
-def reminders_due():
-    rows = sb("GET", "agent_reminders", {"delivered": "eq.false", "due_at": f"lte.{now().isoformat()}", "select": "id,text", "order": "due_at"})
-    for r in rows:
-        sb("PATCH", "agent_reminders", {"id": f"eq.{r['id']}"}, {"delivered": True}, prefer="return=minimal")
-    return {"due": [r["text"] for r in rows], "notices": []}
+class RemindersIn(BaseModel):
+    seen: list[str] = Field(default=[], max_length=100)
+
+
+@app.post("/api/reminders/poll")
+def reminders_poll(body: RemindersIn):
+    """Same as on the PC (app/main.py): delivered once a page reports it as seen; other pages get it for ten minutes too."""
+    def key(r):
+        return f"{r['id']}@{r['due_at']}"
+    want = {"due_at": f"lte.{now().isoformat()}", "select": "id,text,due_at,delivered", "order": "due_at.desc", "limit": "50"}
+    waiting = sb("GET", "agent_reminders", {**want, "delivered": "eq.false"})
+    for r in waiting:
+        if key(r) in body.seen:
+            sb("PATCH", "agent_reminders", {"id": f"eq.{r['id']}"}, {"delivered": True}, prefer="return=minimal")
+    recent = now() - timedelta(minutes=10)
+    shown = [r for r in sb("GET", "agent_reminders", {**want, "delivered": "eq.true"})
+             if datetime.fromisoformat(r["due_at"].replace("Z", "+00:00")) >= recent]
+    items = {key(r): r["text"] for r in [*waiting, *shown] if key(r) not in body.seen}
+    return {"items": [{"key": k, "text": t} for k, t in items.items()], "notices": []}
 
 
 @app.get("/api/dashboard/local")
@@ -590,31 +706,78 @@ class PcProgressIn(BaseModel):
     label: str = Field(default="", max_length=200)
 
 
+def clean_up() -> None:
+    """Once a day: remove counters, live status and finished PC jobs that nobody needs any more. Best effort."""
+    last = kv_get("cleaned") or {}
+    if time.time() - float(last.get("t", 0)) < 86400:
+        return
+    kv_set("cleaned", {"t": time.time()})
+    old = (now() - timedelta(days=2)).isoformat()
+    for prefix in ("rate:", "act:", "actpc:", "fail:", "pin:", "popup:", "pcpend:"):
+        sb("DELETE", "agent_kv", {"key": f"like.{prefix}*", "updated_at": f"lte.{old}"}, prefer="return=minimal")
+    sb("DELETE", "agent_jobs", {"status": "eq.done", "created_at": f"lte.{(now() - timedelta(days=30)).isoformat()}"}, prefer="return=minimal")
+
+
+def unseen_reminders() -> list[str]:
+    """Reminders no page has shown for over a minute: the PC shows them on its screen. Each is handed over only once."""
+    due = sb("GET", "agent_reminders", {"delivered": "eq.false", "due_at": f"lte.{(now() - timedelta(seconds=75)).isoformat()}",
+                                        "select": "id,text,due_at", "order": "due_at.desc", "limit": "10"})
+    out = []
+    for r in due:
+        key = f"popup:{r['id']}@{r['due_at']}"
+        if kv_get(key) is None:
+            kv_set(key, {})
+            out.append(r["text"])
+    return out
+
+
 def expire_jobs(cutoff: str) -> None:
     """Close commands the PC never picked up. The status filter means a job is either run or cancelled, never both."""
     sb("PATCH", "agent_jobs", {"status": "eq.pending", "created_at": f"lte.{cutoff}"},
        {"status": "done", "result": {"reply": JOB_EXPIRED, "error": "expired"}, "updated_at": now().isoformat()}, prefer="return=minimal")
 
 
+_side_work = {"at": 0.0}
+IDLE_WAIT, BUSY_WAIT = 5, 1.5  # seconds until the PC asks again: normally, and for five minutes after a command
+
+
+def _claim_job() -> dict | None:
+    """The oldest waiting command, now marked as running. Commands that waited too long are closed instead."""
+    cutoff = now() - timedelta(seconds=JOB_TTL)
+    for j in sb("GET", "agent_jobs", {"status": "eq.pending", "order": "id.asc", "limit": "20", "select": "id,session_id,kind,payload,created_at"}):
+        if datetime.fromisoformat(j["created_at"].replace("Z", "+00:00")) <= cutoff:
+            expire_jobs(cutoff.isoformat())
+            continue
+        if sb("PATCH", "agent_jobs", {"id": f"eq.{j['id']}", "status": "eq.pending"}, {"status": "running", "updated_at": now().isoformat()}):
+            return {k: j[k] for k in ("id", "session_id", "kind", "payload")}
+    return None
+
+
 @app.get("/api/pc/poll")
-def pc_poll():
-    kv_set("pc_seen", {"t": time.time()})
-    end, i = time.time() + 20, 0
-    expire_jobs((now() - timedelta(seconds=JOB_TTL)).isoformat())
+def pc_poll(v: int = 1):
+    """The PC asks for work. v=2 answers at once and says when to ask again, so the server and database rest in between
+    (an always-open request would use up a free plan). A PC that was not updated yet still gets the old waiting request."""
+    seen = kv_get("pc_seen") or {}
+    seen["t"] = time.time()
+    popups = []
+    if time.time() - _side_work["at"] > 60:  # not on every call
+        _side_work["at"] = time.time()
+        try:
+            clean_up()
+            popups = unseen_reminders()
+        except HTTPException as e:  # never let this side work stop a command
+            log.warning("reminder or clean-up check failed: %s", e.detail)
+    end = time.time() + 20
     while True:
-        cutoff = (now() - timedelta(seconds=JOB_TTL)).isoformat()
-        rows = sb("GET", "agent_jobs", {"status": "eq.pending", "created_at": f"gt.{cutoff}", "order": "id.asc", "limit": "1", "select": "id,session_id,kind,payload"})
-        if rows:
-            j = rows[0]
-            got = sb("PATCH", "agent_jobs", {"id": f"eq.{j['id']}", "status": "eq.pending"}, {"status": "running", "updated_at": now().isoformat()})
-            if got:
-                return {"job": j}
-        if time.time() > end:
-            return {"job": None}
-        i += 1
-        if i % 8 == 0:
-            kv_set("pc_seen", {"t": time.time()})
-        time.sleep(1.0)
+        job = None if popups else _claim_job()
+        if job:
+            seen["job"] = time.time()
+        if job or popups or v >= 2 or time.time() > end:
+            break
+        time.sleep(2)
+    kv_set("pc_seen", seen)
+    out = {"job": job, "wait": 0 if job or popups else BUSY_WAIT if time.time() - float(seen.get("job", 0)) < 300 else IDLE_WAIT}
+    return {**out, "reminders": popups} if popups else out
 
 
 @app.post("/api/pc/result")
@@ -658,12 +821,17 @@ def pc_response(sid: str, r: dict) -> dict:
         reply = "I have sent this to your PC and it is still working on it. I will post the result here as soon as it is done."
         return {"reply": reply, "actions": [], "pending": True, "job_id": r["job_id"]}
     out = {"reply": r.get("reply") or "Done.", "actions": r.get("actions") or [], "job_id": r["job_id"]}
+    cur = kv_get(f"pcpend:{sid}") or {}
+    newest = max(int(cur.get("job") or 0), int(cur.get("last") or 0))  # the last job that asked or answered a question
     if r.get("confirm"):
         out["confirm"] = r["confirm"]
-        kv_set(f"pcpend:{sid}", {"job": r["job_id"], "at": time.time(), "cid": str((r["confirm"] or {}).get("id", "")),
-                                 "ask": {"reply": out["reply"], "confirm": r["confirm"]}})
-    else:
-        kv_set(f"pcpend:{sid}", {})
+        if r["job_id"] > newest:
+            kv_set(f"pcpend:{sid}", {"job": r["job_id"], "at": time.time(), "cid": str((r["confirm"] or {}).get("id", "")),
+                                     "ask": {"reply": out["reply"], "confirm": r["confirm"]}})
+        elif cur.get("job") != r["job_id"]:
+            out.pop("confirm")  # an old question that was already answered or replaced
+    elif r["job_id"] > newest:
+        kv_set(f"pcpend:{sid}", {"last": r["job_id"]})
     return out
 
 
@@ -865,13 +1033,28 @@ def profile_get() -> dict:
     return {r["field"]: r["value"] for r in sb("GET", "agent_profile", {"select": "field,value"}) if r["field"] in PROFILE_FIELDS}
 
 
+def _holds_card_or_id(field: str, value: str) -> bool:
+    """A card number (13-19 digits with a valid check digit) is refused in every field, however it is spaced. Any other run
+    of 12 or more digits (Aadhaar, account numbers) is refused except in phone and address, where it can be normal."""
+    for run in re.findall(r"\d(?:[ .\-/]{0,2}\d){11,}", value):
+        d = [int(c) for c in run if c.isdigit()]
+        if field == "phone" and len(d) <= 15 and d[0] != 3:
+            continue
+        if field not in ("phone", "address"):
+            return True
+        total = sum(d[-1::-2]) + sum(sum(divmod(2 * x, 10)) for x in d[-2::-2])
+        if 13 <= len(d) <= 19 and total % 10 == 0:
+            return True
+    return False
+
+
 def tool_save_profile(field: str, value: str) -> str:
     field = str(field).strip().lower().replace(" ", "_")
     if field not in PROFILE_FIELDS:  # fixed allow-list: no passwords, PINs, card/UPI details or ID numbers
         return ("That detail is not stored (passwords, PINs, card/UPI details and ID numbers never are). Allowed: "
                 + ", ".join(PROFILE_FIELDS))
     value = " ".join(str(value).split())[:200]
-    if re.search(r"\b\d{12,19}\b", value.replace(" ", "")) and field not in ("phone", "address"):
+    if _holds_card_or_id(field, value):
         return "That looks like a card or ID number, so I did not save it."
     if not value:
         sb("DELETE", "agent_profile", {"field": f"eq.{field}"}, prefer="return=minimal")
@@ -1098,23 +1281,30 @@ def _parts(d: dict) -> list:
     return ((d.get("candidates") or [{}])[0].get("content") or {}).get("parts", [])
 
 
-def llm(body: dict, emit=None) -> dict:
-    """Router first (many free providers), Gemini direct as the safety net. With emit, Gemini's answer is streamed."""
-    t0 = time.time()
-    d = router_call(body, timeout=25)
+TURN_SECONDS = 50  # Vercel stops a request after 60 s (vercel.json): finish properly before that
+
+
+def llm(body: dict, emit=None, t_end: float | None = None) -> dict:
+    """Router first (many free providers), Gemini direct as the safety net. With emit, Gemini's answer is streamed.
+    Everything together ends by t_end."""
+    t_end = t_end or time.time() + 44
+
+    def left(at_least: float = 3) -> float:
+        return max(at_least, t_end - time.time())
+    d = router_call(body, timeout=min(25, left() * 0.6))  # leaves time for the fallback
     if d is not None:
         parts = _parts(d)
         if emit and not any("functionCall" in p for p in parts):
             _emit(emit, {"type": "delta", "text": "".join(p.get("text", "") for p in parts)})
         return d
-    budget = max(12, 44 - (time.time() - t0))
     if emit:
         try:
-            return gemini_stream(body, emit, budget=min(30, budget))
-        except Exception as e:  # stream failed: one normal call with what is left of the budget
+            return gemini_stream(body, emit, budget=min(30, left()))
+        except Exception as e:  # stream failed: one normal call with what is left of the time
             log.warning("gemini stream failed: %s", e)
-            budget = max(8, 44 - (time.time() - t0))
-    d = gemini(body, budget=budget)
+    if time.time() > t_end:
+        raise RuntimeError("The AI service took too long. Please try again in a moment.")
+    d = gemini(body, budget=left())
     if emit:
         parts = _parts(d)
         if not any("functionCall" in p for p in parts):
@@ -1130,13 +1320,15 @@ def gemini_stream(body: dict, emit, budget: float = 30) -> dict:
         raise RuntimeError("no key")
     m = _GOOD_MODEL["name"] or env("GEMINI_MODEL") or MODEL_FALLBACKS[0]
     url = GEMINI_BASE + m + ":streamGenerateContent"
-    parts, sent = [], False
+    parts, sent, t_end = [], False, time.time() + budget
     try:
         with _http.stream("POST", url, params={"alt": "sse"}, headers={"x-goog-api-key": key, "Content-Type": "application/json"},
                           content=json.dumps(body), timeout=budget) as r:
             if r.status_code != 200:
                 raise RuntimeError(f"stream HTTP {r.status_code}")
             for line in r.iter_lines():
+                if time.time() > t_end:  # the timeout above is per piece, not for the whole answer
+                    raise RuntimeError("stream too slow")
                 if not line.startswith("data:"):
                     continue
                 try:
@@ -1173,7 +1365,7 @@ def _ddg_search(query: str) -> str:
 
 def tool_web_search(query: str) -> str:
     try:
-        d = gemini({"contents": [{"role": "user", "parts": [{"text": query}]}], "tools": [{"google_search": {}}]})
+        d = gemini({"contents": [{"role": "user", "parts": [{"text": query}]}], "tools": [{"google_search": {}}]}, budget=12)
         parts = (d.get("candidates") or [{}])[0].get("content", {}).get("parts", [])
         txt = "".join(p.get("text", "") for p in parts)[:3500]
         if txt:
@@ -1328,6 +1520,7 @@ def run_chat(body: ChatIn, emit=None) -> dict:
         return {"reply": "I did not catch that. Could you say it again?", "actions": []}
     sid = body.session_id[:80]
     t_start = time.time()
+    t_end = t_start + TURN_SECONDS
     tr = Trace(sid)
     tr.step("understand", "Understanding your request")
     ensure_session(sid, text)
@@ -1353,9 +1546,13 @@ def run_chat(body: ChatIn, emit=None) -> dict:
     actions, reply, extra = [], "", {}
     try:
         for _ in range(6):
+            if time.time() > t_end - 6:  # no room for another round
+                ran = ", ".join(dict.fromkeys(TOOL_LABELS.get(a["tool"], a["tool"]) for a in actions))
+                reply = "That is taking too long, so I stopped here." + (f" Already done: {ran}." if ran else "") + " Please ask again for the rest."
+                break
             tr.step("think", "Thinking")
             d = llm({"systemInstruction": {"parts": [{"text": sys_text}]}, "contents": contents,
-                     "tools": [{"functionDeclarations": decls}]}, emit)
+                     "tools": [{"functionDeclarations": decls}]}, emit, t_end=t_end)
             cand = (d.get("candidates") or [{}])[0]
             content = cand.get("content") or {"role": "model", "parts": []}
             parts = content.get("parts", [])
@@ -1380,7 +1577,7 @@ def run_chat(body: ChatIn, emit=None) -> dict:
                         prof = {}
                     if prof:  # the PC fills booking and delivery forms with the details saved in the cloud
                         task += "\n(User's saved profile for forms: " + "; ".join(f"{k}={v}" for k, v in prof.items()) + ")"
-                    r = pc_run(sid, "chat", {"text": task}, wait=max(5, min(38, 52 - (time.time() - t_start))))
+                    r = pc_run(sid, "chat", {"text": task}, wait=max(3, min(38, t_end - 8 - time.time())))
                     pr = pc_response(sid, r)
                     for a_ in pr.get("actions", []):
                         actions.append({"tool": a_.get("tool", "pc"), "args": a_.get("args", {}), "result": str(a_.get("result", ""))[:300]})
@@ -1409,6 +1606,9 @@ def run_chat(body: ChatIn, emit=None) -> dict:
             reply = "That took too many steps. Please try again."
     except RuntimeError as e:
         reply = str(e)
+    except Exception as e:  # the user's message is already saved, so it must always get an answer
+        log.exception("chat turn failed")
+        reply = f"Error: {e.detail}" if isinstance(e, HTTPException) else f"Something went wrong ({type(e).__name__}). Please try again."
     tr.step("answer", "Answer ready", done=True)
     save_msg(sid, "bot", reply, [{"tool": a["tool"], "result": a["result"]} for a in actions])
     return {"reply": reply, "actions": actions, "trace": tr.steps, **extra}
@@ -1423,10 +1623,10 @@ def confirm(body: ConfirmIn):
     if (not body.confirm_id or not pend.get("cid") or not hmac.compare_digest(body.confirm_id, str(pend["cid"]))
             or time.time() - float(pend.get("at", 0)) > 1800):
         return {"reply": "That confirmation is no longer valid. Please ask again.", "actions": [], "error": True}
-    kv_set(f"pcpend:{sid}", {})  # one-time use: cleared before the PC is told
+    kv_set(f"pcpend:{sid}", {"last": pend["job"]})  # one-time use: cleared before the PC is told
     tr = Trace(sid)
     tr.step("pc", "Your answer is on its way to the PC" if body.approved else "Cancelling on the PC")
-    r = pc_run(sid, "confirm", {"approved": body.approved, "confirm_id": body.confirm_id}, wait=50)
+    r = pc_run(sid, "confirm", {"approved": body.approved, "confirm_id": body.confirm_id}, wait=45)
     out = pc_response(sid, r)
     tr.step("answer", "Answer ready", done=True)
     if r.get("status") == "done":
@@ -1703,6 +1903,99 @@ def tts(body: TtsIn):
     raise HTTPException(502, "Voice service unavailable: " + last)
 
 
+# ---------- a copy of the user's data: same file format as the PC (app/backup.py)
+class CopyNote(BaseModel):
+    text: str = Field(min_length=1, max_length=5000)
+    at: str = Field(default="", max_length=40)
+
+
+class CopyTodo(BaseModel):
+    text: str = Field(min_length=1, max_length=5000)
+    done: bool = False
+
+
+class CopyReminder(BaseModel):
+    text: str = Field(min_length=1, max_length=5000)
+    due: str = Field(pattern=r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
+
+
+class Copy(BaseModel):
+    app: str = Field(pattern="^my_agent$")
+    version: int = Field(ge=1, le=1)
+    notes: list[CopyNote] = Field(default=[], max_length=20000)
+    todos: list[CopyTodo] = Field(default=[], max_length=20000)
+    reminders: list[CopyReminder] = Field(default=[], max_length=5000)
+    facts: list[str] = Field(default=[], max_length=MAX_FACTS)
+    summaries: list[CopyNote] = Field(default=[], max_length=100)
+    profile: dict[str, str] = Field(default={}, max_length=50)
+    contacts: dict[str, str] = Field(default={}, max_length=20000)
+
+
+def _all_rows(table: str, columns: str, extra: dict | None = None) -> list:
+    """Every row, page by page (the database returns at most 1000 at once)."""
+    out, last = [], 0
+    while True:
+        rows = sb("GET", table, {"id": f"gt.{last}", "select": "id," + columns, "order": "id.asc", "limit": "1000", **(extra or {})})
+        out += rows
+        if len(rows) < 1000:
+            return out
+        last = rows[-1]["id"]
+
+
+@app.get("/api/export")
+def export_data():
+    data = {
+        "app": "my_agent", "version": 1, "source": "cloud", "created": now().isoformat(timespec="seconds"),
+        "notes": [{"text": r["text"], "at": fmt_local(r["created_at"])} for r in _all_rows("agent_notes", "text,created_at")],
+        "todos": [{"text": r["text"], "done": r["done"]} for r in _all_rows("agent_todos", "text,done")],
+        "reminders": [{"text": r["text"], "due": fmt_local(r["due_at"])} for r in _all_rows("agent_reminders", "text,due_at", {"delivered": "eq.false"})],
+        "facts": [r["text"] for r in facts_rows()],
+        "summaries": [{"text": r["text"], "at": fmt_local(r["created_at"])} for r in _all_rows("agent_summaries", "text,created_at")][-100:],
+        "profile": profile_get(), "contacts": {},
+    }
+    return JSONResponse(data, headers={"Content-Disposition": f'attachment; filename="my_agent-{now():%Y-%m-%d}.json"'})
+
+
+@app.post("/api/import")
+def import_data(copy: Copy):
+    """Adds what is missing; never deletes or overwrites. Contacts live only on the PC."""
+    added = 0
+
+    def add(table: str, rows: list[dict], have: set) -> None:
+        nonlocal added
+        new = {r["text"]: r for r in rows if r["text"] not in have}
+        rows = list(new.values())
+        for i in range(0, len(rows), 500):
+            sb("POST", table, body=rows[i:i + 500], prefer="return=minimal")
+        added += len(rows)
+    add("agent_notes", [{"text": n.text} for n in copy.notes], {r["text"] for r in _all_rows("agent_notes", "text")})
+    add("agent_todos", [{"text": t.text, "done": t.done} for t in copy.todos], {r["text"] for r in _all_rows("agent_todos", "text")})
+    stamp = now().strftime("%Y-%m-%d %H:%M")
+    add("agent_reminders", [{"text": r.text, "due_at": datetime.strptime(r.due, "%Y-%m-%d %H:%M").replace(tzinfo=TZ).isoformat()}
+                            for r in copy.reminders if r.due > stamp],
+        {r["text"] for r in _all_rows("agent_reminders", "text", {"delivered": "eq.false"})})
+    facts = {r["text"] for r in facts_rows()}
+    clean = [f for f in (" ".join(f.split())[:300] for f in copy.facts) if f and f not in facts]
+    add("agent_facts", [{"text": f} for f in clean[: max(0, MAX_FACTS - len(facts))]], facts)
+    add("agent_summaries", [{"text": s.text[:600]} for s in copy.summaries], {r["text"] for r in _all_rows("agent_summaries", "text")})
+    have = profile_get()
+    added += sum(tool_save_profile(k, v).startswith("Saved") for k, v in copy.profile.items() if k not in have)
+    msg = f"Restored {added} items." if added else "Everything in that copy is already here."
+    return {"ok": True, "message": msg + (" Contacts are kept on the PC only, so restore them there." if copy.contacts else "")}
+
+
+@app.get("/api/health")
+def health():
+    """For a person or a monitoring service that has signed in."""
+    try:
+        kv_get("pc_seen")
+        db = True
+    except Exception:
+        db = False
+    return JSONResponse({"ok": db, "checks": {"database": db, "ai_configured": bool(env("GEMINI_API_KEY") or env("LLM_ROUTER_KEY"))}},
+                        status_code=200 if db else 503)
+
+
 @app.post("/api/reset")
 def reset(body: ResetIn):
     if env("CHAT_SUMMARIES", "1") != "0":
@@ -1711,7 +2004,8 @@ def reset(body: ResetIn):
         except Exception as e:  # a summary must never block the reset
             log.warning("summary failed: %s", e)
     sb("DELETE", "agent_messages", {"session_id": f"eq.{body.session_id}"}, prefer="return=minimal")
-    kv_set(f"pcpend:{body.session_id}", {})
+    pend = kv_get(f"pcpend:{body.session_id}") or {}
+    kv_set(f"pcpend:{body.session_id}", {"last": max(int(pend.get("job") or 0), int(pend.get("last") or 0))})
     return {"ok": True}
 
 

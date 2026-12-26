@@ -40,6 +40,8 @@ class FakeDB:
 
     def __call__(self, method, table, params=None, body=None, prefer=""):
         params, rows = params or {}, self.t.setdefault(table, [])
+        if method == "POST" and isinstance(body, list):
+            return [self(method, table, params, b, prefer)[0] for b in body]
         if method == "POST":
             key = params.get("on_conflict")
             old = [r for r in rows if key and r.get(key) == body.get(key)]
@@ -138,7 +140,7 @@ def test_profile_allow_list_and_pc_handoff(api, db, monkeypatch):
         {"candidates": [{"content": {"role": "model", "parts": [{"functionCall": {"name": "run_on_pc", "args": {"task": "book train to Pune"}}}]}}]},
         {"candidates": [{"content": {"role": "model", "parts": [{"text": "Form filled on your PC, please pay there."}]}}]},
     ]
-    monkeypatch.setattr(cloud, "llm", lambda body, emit=None: calls.pop(0))
+    monkeypatch.setattr(cloud, "llm", lambda body, emit=None, **k: calls.pop(0))
     monkeypatch.setattr(cloud, "pc_online", lambda: True)
     monkeypatch.setattr(cloud, "pc_run", fake_pc_run)
     r = api.post("/api/chat", json={"text": "Pune ki train book karo", "session_id": "s1"}).json()
@@ -184,7 +186,7 @@ def test_weather_uses_profile_city(db, monkeypatch):
 
 
 def test_stream_sends_text_then_done(api, db, monkeypatch):
-    def fake_llm(body, emit=None):
+    def fake_llm(body, emit=None, **k):
         if emit:
             emit({"type": "delta", "text": "Namaste! "})
             emit({"type": "delta", "text": "Kaise ho?"})

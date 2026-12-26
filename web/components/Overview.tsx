@@ -138,7 +138,7 @@ export default function Overview() {
         </div>
       )}
 
-      <Dialog open={dlg !== null} onClose={() => setDlg(null)} title={dlg === "note" ? "Create a note" : "Create a reminder"} description={dlg === "reminder" ? "The assistant will remind you when the time comes." : "Saved on this PC."}>
+      <Dialog open={dlg !== null} onClose={() => setDlg(null)} title={dlg === "note" ? "Create a note" : "Create a reminder"} description={dlg === "reminder" ? "The assistant will remind you when the time comes." : mode === "local" ? "Saved on this PC." : "Saved in your cloud database."}>
         <form onSubmit={(e) => { e.preventDefault(); void submit(); }} className="space-y-3">
           <label className="block text-sm font-medium" htmlFor="qa-text">{dlg === "note" ? "Note" : "Remind me to"}</label>
           <Input id="qa-text" value={text} onChange={(e) => setText(e.target.value)} maxLength={500} data-autofocus />

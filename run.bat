@@ -6,10 +6,10 @@ if not exist .venv (
     echo Pehli baar setup ho raha hai...
     python -m venv .venv || (echo Python install karo: https://www.python.org/downloads/ & pause & exit /b)
     call .venv\Scripts\activate
-    pip install -r requirements.txt
+    call install_packages.bat
 ) else (
     call .venv\Scripts\activate
-    pip install -q -r requirements.txt
+    call install_packages.bat
 )
 
 if not exist .env (

@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { Bell, Brain, LayoutDashboard, ListChecks, LogOut, MessageSquare, Plug, Plus, Settings as Cog, StickyNote, Trash2, Workflow, X, type LucideIcon } from "lucide-react";
-import { useStore } from "@/lib/store";
+import { isThisPc, useStore } from "@/lib/store";
 import type { View } from "@/lib/types";
 import { Button, Dialog, cn, useFocusTrap } from "./ui";
 
@@ -28,7 +28,7 @@ export default function Sidebar() {
   return (
     <>
       {drawer && <div className="fixed inset-0 z-30 bg-black/50 lg:hidden" onClick={() => set({ sidebarOpen: false })} aria-hidden />}
-      <aside ref={ref} aria-label="Sidebar" {...(!desktop && !sidebarOpen ? { inert: "" as any } : {})}
+      <aside ref={ref} aria-label="Sidebar" {...(!desktop && !sidebarOpen ? { inert: true } : {})}
         className={cn("on-dark fixed inset-y-0 left-0 z-40 flex w-[280px] max-w-[86vw] flex-col bg-sidebar p-3 text-sidebar-text transition-transform duration-200 lg:static lg:w-[264px] lg:max-w-none lg:translate-x-0",
           sidebarOpen ? "translate-x-0" : "-translate-x-full")}>
         <div className="flex items-center justify-between px-2 py-2">
@@ -77,7 +77,7 @@ export default function Sidebar() {
 
         <div className="mt-2 space-y-1 border-t border-white/10 pt-3">
           <p className="flex items-center gap-2 px-3 pb-1 text-xs"><i aria-hidden className={cn("h-2 w-2 rounded-full", online ? "bg-success" : "bg-danger")} /><span>{status}</span></p>
-          <button type="button" onClick={logout} className="flex min-h-[44px] w-full items-center gap-2.5 rounded-lg px-3 text-sm hover:bg-sidebar-2/60 hover:text-white"><LogOut size={16} aria-hidden /> Sign out · {name}</button>
+          {!isThisPc(mode) && <button type="button" onClick={() => void logout()} className="flex min-h-[44px] w-full items-center gap-2.5 rounded-lg px-3 text-sm hover:bg-sidebar-2/60 hover:text-white"><LogOut size={16} aria-hidden /> Sign out · {name}</button>}
         </div>
       </aside>
       <Dialog open={!!doomed} onClose={() => setDoomed(null)} title="Delete this conversation?" tone="danger"

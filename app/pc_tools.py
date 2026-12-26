@@ -15,6 +15,7 @@ from pathlib import Path
 
 import psutil
 
+_ODD_CHARS = re.compile(r'[&|<>^"%`\r\n;]')  # never part of an app name; a sign of a smuggled command
 IS_WINDOWS = platform.system() == "Windows"
 HOME = Path.home()
 SCREENSHOT_DIR = HOME / "Pictures" / "MyAgent Screenshots"
@@ -174,6 +175,8 @@ def open_app(app_name: str) -> str:
     Args:
         app_name: Name of the app to open, as the user said it.
     """
+    if _ODD_CHARS.search(app_name):
+        return "I do not know an app with that name: it has characters that do not belong in an app name."
     if not IS_WINDOWS:
         return f"(Demo) '{app_name}' would open on Windows. This PC is not running Windows."
     name = app_name.lower().strip()[:80]
@@ -203,6 +206,8 @@ def close_app(app_name: str) -> str:
     Args:
         app_name: Name of the app to close, e.g. 'chrome', 'notepad'.
     """
+    if _ODD_CHARS.search(app_name):
+        return "I do not know an app with that name: it has characters that do not belong in an app name."
     name = app_name.lower().strip()
     proc_name = PROCESS_ALIASES.get(name, name if name.endswith(".exe") else name + ".exe").lower()
     closed = 0

@@ -153,6 +153,21 @@ def profile_value(field: str) -> str:
     return str(_load_profile().get(field, "")).strip()
 
 
+def _holds_card_or_id(field: str, value: str) -> bool:
+    """A card number (13-19 digits with a valid check digit) is refused in every field, however it is spaced. Any other run
+    of 12 or more digits (Aadhaar, account numbers) is refused except in phone and address, where it can be normal."""
+    for run in re.findall(r"\d(?:[ .\-/]{0,2}\d){11,}", value):
+        d = [int(c) for c in run if c.isdigit()]
+        if field == "phone" and len(d) <= 15 and d[0] != 3:
+            continue
+        if field not in ("phone", "address"):
+            return True
+        total = sum(d[-1::-2]) + sum(sum(divmod(2 * x, 10)) for x in d[-2::-2])
+        if 13 <= len(d) <= 19 and total % 10 == 0:
+            return True
+    return False
+
+
 def save_profile(field: str, value: str) -> str:
     """Save one of the user's booking/shopping details so forms can be filled without asking again.
     Allowed fields: full_name, age, gender, phone, email, address, city, pincode, home_station, berth_preference,
@@ -168,7 +183,7 @@ def save_profile(field: str, value: str) -> str:
         return ("That detail is not stored (passwords, PINs, card/UPI details and ID numbers never are). "
                 "Allowed: " + ", ".join(PROFILE_FIELDS))
     value = " ".join(str(value).split())[:200]
-    if re.search(r"\b\d{12,19}\b", value.replace(" ", "")) and field not in ("phone", "address"):
+    if _holds_card_or_id(field, value):
         return "That looks like a card or ID number, so I did not save it."
     with _lock:
         prof = _load_profile()

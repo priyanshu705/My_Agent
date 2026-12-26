@@ -1,0 +1,14 @@
+# Weekly pull requests for updates; security updates come as soon as they exist. CI tests each one.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /web
+    schedule: { interval: weekly }
+    groups: { web: { patterns: ["*"] } }
+  - package-ecosystem: pip
+    directory: /cloud
+    schedule: { interval: weekly }
+    groups: { cloud: { patterns: ["*"] } }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
