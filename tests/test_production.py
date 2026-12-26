@@ -146,7 +146,7 @@ def test_pc_is_given_cloud_reminders_nobody_saw(api, db):  # noqa: F811
     at = lambda s: (cloud.now() - timedelta(seconds=s)).isoformat()  # noqa: E731
     db("POST", "agent_reminders", body={"text": "tea", "due_at": at(200)})
     db("POST", "agent_reminders", body={"text": "fresh", "due_at": at(5)})
-    assert api.get("/api/pc/poll").json() == {"job": None, "reminders": ["tea"]}
+    assert api.get("/api/pc/poll?v=2").json() == {"job": None, "wait": 0, "reminders": ["tea"]}
     assert cloud.unseen_reminders() == [] and not db.t["agent_reminders"][0]["delivered"]
 
 
@@ -347,8 +347,20 @@ def test_old_job_is_skipped_even_when_closing_it_fails(api, db, monkeypatch):  #
     clock = [cloud.time.time()]
     monkeypatch.setattr(cloud.time, "time", lambda: clock[0])
     monkeypatch.setattr(cloud.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + 10))
-    assert api.get("/api/pc/poll").json() == {"job": None}
+    assert api.get("/api/pc/poll").json()["job"] is None and clock[0] > 0  # the old, waiting kind of request still ends
 
+
+def test_an_idle_pc_costs_little_and_a_busy_one_is_quick(api, db, monkeypatch):  # noqa: F811
+    calls = []
+    monkeypatch.setattr(cloud, "sb", lambda *a, **k: calls.append(a[:2]) or db(*a, **k))
+    monkeypatch.setattr(cloud.time, "sleep", lambda s: pytest.fail("must answer at once"))
+    assert api.get("/api/pc/poll?v=2").json() == {"job": None, "wait": cloud.IDLE_WAIT} and cloud.pc_online()
+    calls.clear()
+    api.get("/api/pc/poll?v=2")
+    assert len([c for c in calls if c[1] == "agent_jobs"]) == 1 and len(calls) <= 5  # sign-out check, last seen (read, write), jobs
+    db("POST", "agent_jobs", body={"session_id": "s", "kind": "chat", "payload": {}, "status": "pending", "created_at": cloud.now().isoformat()})
+    assert api.get("/api/pc/poll?v=2").json()["job"]["id"] and api.get("/api/pc/poll?v=2").json()["wait"] == cloud.BUSY_WAIT
+    assert cloud.IDLE_WAIT * 3 < cloud.PC_ONLINE_SECS  # one lost request must not make the PC look offline
 
 def test_whatsapp_sends_only_to_the_confirmed_chat(monkeypatch):
     from app import whatsapp_tools as wa

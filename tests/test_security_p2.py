@@ -46,6 +46,7 @@ def db(monkeypatch):
     monkeypatch.setattr(cloud, "rate_ok", lambda *a: True)
     monkeypatch.setattr(cloud, "google_connected", lambda: False)
     monkeypatch.setattr(cloud, "_signed_out", {})
+    monkeypatch.setitem(cloud._side_work, "at", 0.0)
     return fake
 
 

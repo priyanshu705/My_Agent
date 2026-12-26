@@ -38,6 +38,19 @@ jobs:
         run: |
           call build_ui.bat
           python -m app.ui_build || exit /b 1
+      - name: Start the real server on Windows and use it
+        shell: bash
+        env:
+          DEMO_MODE: "1"
+        run: |
+          python -m uvicorn app.main:app --port 8000 > server.log 2>&1 &
+          for i in $(seq 1 30); do curl -fs localhost:8000/api/ping && break; sleep 1; done
+          curl -fs localhost:8000/ | grep -q "My Agent"
+          curl -fs -X POST localhost:8000/api/chat -H "Content-Type: application/json" -d '{"text":"note karo: windows works","session_id":"ci"}'
+          curl -fs localhost:8000/api/export | grep -q "windows works"
+          curl -fs localhost:8000/api/health | grep -q '"ok":true'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' localhost:8000/api/sessions)" = 403
+          ls data/backups/*.json
 
   web:
     runs-on: ubuntu-latest

@@ -737,33 +737,47 @@ def expire_jobs(cutoff: str) -> None:
        {"status": "done", "result": {"reply": JOB_EXPIRED, "error": "expired"}, "updated_at": now().isoformat()}, prefer="return=minimal")
 
 
+_side_work = {"at": 0.0}
+IDLE_WAIT, BUSY_WAIT = 5, 1.5  # seconds until the PC asks again: normally, and for five minutes after a command
+
+
+def _claim_job() -> dict | None:
+    """The oldest waiting command, now marked as running. Commands that waited too long are closed instead."""
+    cutoff = now() - timedelta(seconds=JOB_TTL)
+    for j in sb("GET", "agent_jobs", {"status": "eq.pending", "order": "id.asc", "limit": "20", "select": "id,session_id,kind,payload,created_at"}):
+        if datetime.fromisoformat(j["created_at"].replace("Z", "+00:00")) <= cutoff:
+            expire_jobs(cutoff.isoformat())
+            continue
+        if sb("PATCH", "agent_jobs", {"id": f"eq.{j['id']}", "status": "eq.pending"}, {"status": "running", "updated_at": now().isoformat()}):
+            return {k: j[k] for k in ("id", "session_id", "kind", "payload")}
+    return None
+
+
 @app.get("/api/pc/poll")
-def pc_poll():
-    kv_set("pc_seen", {"t": time.time()})
-    end, i = time.time() + 20, 0
-    expire_jobs((now() - timedelta(seconds=JOB_TTL)).isoformat())
-    try:
-        clean_up()
-        popups = unseen_reminders()
-    except HTTPException as e:  # never let this side work stop a command
-        log.warning("reminder or clean-up check failed: %s", e.detail)
-        popups = []
-    if popups:
-        return {"job": None, "reminders": popups}
+def pc_poll(v: int = 1):
+    """The PC asks for work. v=2 answers at once and says when to ask again, so the server and database rest in between
+    (an always-open request would use up a free plan). A PC that was not updated yet still gets the old waiting request."""
+    seen = kv_get("pc_seen") or {}
+    seen["t"] = time.time()
+    popups = []
+    if time.time() - _side_work["at"] > 60:  # not on every call
+        _side_work["at"] = time.time()
+        try:
+            clean_up()
+            popups = unseen_reminders()
+        except HTTPException as e:  # never let this side work stop a command
+            log.warning("reminder or clean-up check failed: %s", e.detail)
+    end = time.time() + 20
     while True:
-        cutoff = (now() - timedelta(seconds=JOB_TTL)).isoformat()
-        rows = sb("GET", "agent_jobs", {"status": "eq.pending", "created_at": f"gt.{cutoff}", "order": "id.asc", "limit": "1", "select": "id,session_id,kind,payload"})
-        if rows:
-            j = rows[0]
-            got = sb("PATCH", "agent_jobs", {"id": f"eq.{j['id']}", "status": "eq.pending"}, {"status": "running", "updated_at": now().isoformat()})
-            if got:
-                return {"job": j}
-        if time.time() > end:
-            return {"job": None}
-        i += 1
-        if i % 8 == 0:
-            kv_set("pc_seen", {"t": time.time()})
-        time.sleep(1.0)
+        job = None if popups else _claim_job()
+        if job:
+            seen["job"] = time.time()
+        if job or popups or v >= 2 or time.time() > end:
+            break
+        time.sleep(2)
+    kv_set("pc_seen", seen)
+    out = {"job": job, "wait": 0 if job or popups else BUSY_WAIT if time.time() - float(seen.get("job", 0)) < 300 else IDLE_WAIT}
+    return {**out, "reminders": popups} if popups else out
 
 
 @app.post("/api/pc/result")

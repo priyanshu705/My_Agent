@@ -1,7 +1,7 @@
 """PC relay: lets the cloud assistant (phone / anywhere) drive THIS computer.
 
 The PC only makes OUTBOUND HTTPS calls to your cloud app (no open ports, no tunnel):
-  1. logs in with CLOUD_PIN, 2. long-polls /api/pc/poll for jobs, 3. runs them with the local Agent
+  1. logs in with CLOUD_PIN, 2. asks /api/pc/poll for jobs every few seconds, 3. runs them with the local Agent
   (Chrome automation, files, apps), 4. posts progress + the result back.
 Orders, payments and form submissions still stop for your confirmation on the phone.
 
@@ -124,7 +124,7 @@ class Relay:
         backoff = 1
         while not self.stop.is_set():
             try:
-                r = self.call("GET", "/api/pc/poll", timeout=35)
+                r = self.call("GET", "/api/pc/poll", params={"v": 2}, timeout=35)
                 if r.status_code != 200:
                     raise RuntimeError(f"poll {r.status_code}")
                 backoff = 1
@@ -134,6 +134,7 @@ class Relay:
                     notify(text)
                 job = data.get("job")
                 if not job:
+                    self.stop.wait(min(30, max(0, float(data.get("wait") or 0))))
                     continue
                 log(f"Job #{job['id']}: {job['kind']}")
                 res = self.run_job(job)

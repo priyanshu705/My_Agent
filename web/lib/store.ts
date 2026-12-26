@@ -200,7 +200,7 @@ export const useStore = create<State>((set, get) => {
   };
   const startTimers = () => {
     stopTimers(); // single place that creates the background timers, so login/reload can never stack them
-    dashTimer = setInterval(() => { if (get().authed) { void get().refreshDash(); void get().refreshStatus(); } }, 20000);
+    dashTimer = setInterval(() => { if (get().authed && !document.hidden) { void get().refreshDash(); void get().refreshStatus(); } }, 20000);
     // The server counts a reminder as delivered only after this page says it was shown, so a lost answer loses nothing.
     let seen = ls.get<string[]>("seenReminders", []); if (!Array.isArray(seen)) seen = [];
     let report: string[] = [];
