@@ -34,7 +34,7 @@ class FakeDB:
                 val = val == "true"
             elif isinstance(cur, int):
                 val = int(val)
-            if op == "eq" and cur != val or op == "gt" and not cur > val or op == "lte" and not str(cur) <= str(val):
+            if op == "like" and not str(cur).startswith(val.rstrip("*")) or op == "eq" and cur != val or op == "gt" and not cur > val or op == "lte" and not str(cur) <= str(val):
                 return False
         return True
 

@@ -3,7 +3,7 @@ os.environ.update(KOKORO_TTS="1", KOKORO_DIR=os.environ.get("KOKORO_DIR", "data/
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from fastapi.testclient import TestClient
 from app import main, tts_local
-c = TestClient(main.app, client=("127.0.0.1", 50000))
+c = TestClient(main.app, client=("127.0.0.1", 50000), base_url="http://localhost:8000")
 ok = bad = 0
 def check(n, cond):
     global ok, bad

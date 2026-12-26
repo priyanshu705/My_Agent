@@ -13,6 +13,7 @@ from .agent import NEEDS_CONFIRMATION, TOOL_MAP, describe
 from .approval import ask_text, yes_no
 from .util import local_now
 from .web_tools import SITES
+from .whatsapp_tools import WHATSAPP_NEEDS_CONFIRMATION, prepare_recipient
 
 OPEN = r"(khol|kholo|open|start|chalu|launch)"
 
@@ -102,7 +103,7 @@ class DemoAgent:
     demo = True
 
     def __init__(self):
-        self.pending: dict[str, tuple] = {}  # session -> (confirm_id, tool, args)
+        self.pending: dict[str, tuple] = {}  # session -> (confirm_id, tool, args, args as shown to the user)
 
     def _run(self, name, args):
         try:
@@ -121,14 +122,20 @@ class DemoAgent:
         if name is None:
             return {"reply": args, "actions": []}
         if name in NEEDS_CONFIRMATION:
+            shown = args
+            if name in WHATSAPP_NEEDS_CONFIRMATION:
+                args, who, problem = prepare_recipient(args)
+                if problem:
+                    return {"reply": problem, "actions": []}
+                shown = {**args, "to": who}
             cid = secrets.token_urlsafe(16)
-            self.pending[session_id] = (cid, name, args)
-            return self._ask(cid, name, args)
+            self.pending[session_id] = (cid, name, args, shown)
+            return self._ask(*self.pending[session_id])
         return self._run(name, args)
 
-    def _ask(self, cid, name, args):
-        return {"reply": ask_text(describe(name, args)),
-                "confirm": {"id": cid, "tool": name, "args": args}, "actions": []}
+    def _ask(self, cid, name, args, shown):
+        return {"reply": ask_text(describe(name, shown)),
+                "confirm": {"id": cid, "tool": name, "args": shown}, "actions": []}
 
     def confirm(self, session_id: str, approved: bool, confirm_id: str = "") -> dict:
         p = self.pending.get(session_id)

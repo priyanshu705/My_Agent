@@ -39,9 +39,27 @@ FINAL_RE = re.compile(
     r"(place|confirm|complete|finali[sz]e)\s*(your|my|the)?\s*(order|purchase|booking|payment|reservation)"
     r"|\bpay\b|\bpay\s*(now|₹|rs|inr)|\bmake payment\b|\bproceed to pay\b|\bbuy\s*now\b|\bbook\s*(now|ticket|tickets|seat|seats)\b"
     r"|\bsubmit\b|\bsend application\b|\bapply\s*now\b|\bconfirm\b|\bplace order\b|\bplaceorder\b|\bpurchase\b"
+    r"|\border\s*now\b|\beasy\s*apply\b|\bplace\s*(a\s*)?bid\b|\bcomplete\s*(your\s*)?checkout\b"
+    r"|(ऑर्डर|बुक|भुगतान|खरीद|जमा|आवेदन|पुष्टि|दान|रद्द)\S*\s*(कर|करें|करो|दें|लें|की)"
     r"|\bsubscribe\b|\bdelete (account|order)\b|\bcancel (order|booking|ticket)\b|\bupi\b.*\bpay\b|\bsend\b$",
     re.I,
 )
+# Step buttons that may or may not be final. They always ask, on links too.
+STEP_RE = re.compile(
+    r"^\s*(proceed|continue(?!\s+shopping)|check\s*out|reserve|donate|transfer|post|apply(?!\s+filters?\b)|delete|send|complete|finish"
+    r"|swipe|slide|withdraw|recharge|accept(?!.*cookie)|agree)\b|भुगतान|ऑर्डर|खरीद", re.I)
+# A button is clicked without asking only when its label is on this list; anything unknown asks. Links just open a page.
+SAFE_RE = re.compile(
+    r"^\s*(search|find|filters?|sort|apply filters?|clear filters?|add( to (cart|bag|basket|trolley|wish ?list|compare))?$|go to (cart|bag|basket)"
+    r"|(view|show|see|load|read|hide)\b|more\b|next$|next (page|step|month|day)|prev(ious)?\b|back$|close$|dismiss$|skip$|not now$|no,? thanks"
+    r"|menu$|open menu|home$|select\b|choose\b|change\b|edit\b|expand|collapse|zoom|copy\b|log ?in$|sign ?in$|continue shopping"
+    r"|(accept|allow|reject)\b.*cookies?|increase|decrease|quantity|qty|calendar|today$|tomorrow$"
+    r"|\d{1,4}$|\d{1,2} [a-z]{3,9}$|[+\-−–×✕<>‹›«»]$)", re.I)
+SAFE_ROLES = {"tab", "option", "checkbox", "radio"}
+FIELD_TYPES_CLICKED = {"submit", "button", "reset", "image"}
+SEARCH_FIELD_RE = re.compile(r"search|find|query|keyword|\bq\b", re.I)
+# Keys that move around a page but can never press a button or submit a form (so no Enter, NumpadEnter or Space).
+SAFE_KEYS = {"tab", "escape", "arrowdown", "arrowup", "arrowleft", "arrowright", "pagedown", "pageup", "home", "end"}
 SENSITIVE_FIELD_RE = re.compile(
     r"pass(word|code)?|\bpin\b|cvv|cvc|card|expiry|exp\.?\s*date|\botp\b|one.?time|upi|vpa|account\s*number|ifsc|aadhaar|aadhar|\bpan\b|ssn|security code",
     re.I,
@@ -51,7 +69,7 @@ UPLOAD_EXT = {".pdf", ".doc", ".docx", ".txt", ".rtf", ".png", ".jpg", ".jpeg"}
 
 _pool = ThreadPoolExecutor(max_workers=1)  # Playwright's sync API must stay on one thread
 _state = {"pw": None, "ctx": None, "page": None}
-_pending_label: dict[str, str] = {}
+_pending_label: dict[str, tuple[str, str]] = {}  # element -> (button text, page) shown in the confirmation
 _lock = threading.Lock()
 
 COLLECT_JS = """
@@ -69,7 +87,11 @@ COLLECT_JS = """
     const raw = isField ? (e.getAttribute('aria-label') || e.placeholder || e.title || e.name || e.id || '') : (txt || e.value || e.getAttribute('aria-label') || e.title || e.alt || '');
     const label = raw.toString().replace(/\\s+/g, ' ').trim().slice(0, 90);
     const hint = [e.id, e.name, e.getAttribute('data-testid'), e.getAttribute('autocomplete'), e.getAttribute('aria-label'), e.placeholder, e.title].filter(Boolean).join(' ').slice(0, 160);
-    out.push({ id: n, tag: e.tagName.toLowerCase(), type: e.type || '', label, hint,
+    // text of the buttons in the same form: pressing Enter in a field presses one of them
+    const form = isField && e.form ? [...e.form.querySelectorAll('button,input[type=submit],input[type=image]')]
+      .map(b => [b.innerText, b.value, b.getAttribute('aria-label'), b.alt].filter(Boolean).join(' ')).join(' | ').slice(0, 300) : '';
+    out.push({ id: n, tag: e.tagName.toLowerCase(), type: e.type || '', label, hint, form, role: e.getAttribute('role') || '',
+      scripted: e.hasAttribute('onclick') || e.hasAttribute('data-method'),
       value: ['input','textarea'].includes(e.tagName.toLowerCase()) && e.type !== 'password' ? String(e.value || '').slice(0, 40) : '',
       href: e.tagName === 'A' ? (e.getAttribute('href') || '').slice(0, 70) : '', checked: !!e.checked, disabled: !!e.disabled });
     if (n >= 80) break;
@@ -191,8 +213,34 @@ def _info(page, element: int):
     return None
 
 
-def _is_final(info) -> bool:
-    return bool(FINAL_RE.search(f'{info["label"]} {info["hint"]}'))
+def click_risk(label: str, hint: str = "", tag: str = "", type_: str = "", href: str = "", role: str = "", scripted: bool = False) -> str | None:
+    """Why a click must be confirmed by the user, or None when it is clearly harmless: "final" = the wording says it spends
+    money or finishes something, "unclear" = a button we do not recognise. Unknown buttons ask, so a new wording, another
+    language or an icon without a name can never slip through."""
+    label, hint, tag, role = (label or "").strip(), (hint or "").strip(), (tag or "").lower(), (role or "").lower()
+    if FINAL_RE.search(label) or STEP_RE.search(label):
+        return "final"
+    if re.fullmatch(r"add( to (cart|bag|basket))?", label, re.I):  # Amazon names this button "submit.add-to-cart"
+        return None
+    if FINAL_RE.search(hint):
+        return "final"
+    href = (href or "").strip().lower()
+    if tag == "a" and href and not href.startswith(("#", "javascript:")) and not scripted and role != "button":
+        return None
+    if tag in ("select", "textarea", "summary") or tag == "input" and type_ not in FIELD_TYPES_CLICKED or role in SAFE_ROLES:
+        return None
+    return None if SAFE_RE.search(label) else "unclear"
+
+
+def _click_risk(info) -> str | None:
+    return click_risk(info["label"], info["hint"], info["tag"], info["type"], info["href"], info["role"], info["scripted"])
+
+
+def _enter_is_search(info, url: str) -> bool:
+    """Enter submits the whole form, so it is only for search boxes whose form has no other kind of button."""
+    text = f'{info["label"]} {info["hint"]}'
+    return (info["type"] == "search" or bool(SEARCH_FIELD_RE.search(text))) and not PAYMENT_URL_RE.search(url) \
+        and not FINAL_RE.search(info["form"]) and not any(STEP_RE.search(b) for b in info["form"].split("|"))
 
 
 def _is_sensitive_field(info) -> bool:
@@ -297,7 +345,7 @@ def browser_state() -> str:
 
 def browser_click(element: int) -> str:
     """Click an element by its number from the latest page state. Use this for search, filters, links, add to cart, next, etc.
-    It refuses buttons that spend money or finalise something (place order, pay, book, submit); use browser_click_final for those.
+    It refuses buttons that spend money or finalise something (place order, pay, book, submit) and buttons it does not recognise; use browser_click_final for those.
 
     Args:
         element: Element number from the latest page state.
@@ -307,8 +355,11 @@ def browser_click(element: int) -> str:
         info = _info(page, element)
         if not info:
             return "Element not found. Call browser_state to refresh the numbers."
-        if _is_final(info):
-            return (f"Blocked: \"{info['label']}\" looks like a final action (payment, order, booking or submission). "
+        risk = _click_risk(info)
+        if risk:
+            why = ("looks like a final action (payment, order, booking or submission)" if risk == "final"
+                   else "is a button I cannot be sure is harmless")
+            return (f"Blocked: \"{info['label']}\" {why}. "
                     "Use browser_click_final with a clear summary so the user can confirm first.")
         page.locator(f'[data-agid="{int(element)}"]').first.click(timeout=8000)
         _settle(page)
@@ -318,7 +369,7 @@ def browser_click(element: int) -> str:
 
 def browser_type(element: int, text: str, press_enter: bool = False) -> str:
     """Type into a text box by element number (search boxes, name, address, pincode, job form answers).
-    Never use it for passwords, card details, CVV, UPI PIN or OTP: the user types those. Enter is blocked on payment pages.
+    Never use it for passwords, card details, CVV, UPI PIN or OTP: the user types those. Enter works only in search boxes.
 
     Args:
         element: Element number of the input.
@@ -333,8 +384,9 @@ def browser_type(element: int, text: str, press_enter: bool = False) -> str:
         if _is_sensitive_field(info):
             return ("Blocked: this looks like a sensitive field (password, card, CVV, OTP, UPI or ID number). "
                     "Ask the user to type it themselves in the open browser window, then continue when they say done.")
-        if press_enter and PAYMENT_URL_RE.search(page.url):
-            return "Blocked: pressing Enter on a payment/checkout page. Use browser_click_final instead."
+        if press_enter and not _enter_is_search(info, page.url):
+            return ("Blocked: Enter could submit this form, so it is only allowed in search boxes. Type without press_enter, "
+                    "then use browser_click, or browser_click_final for the button that submits.")
         loc = page.locator(f'[data-agid="{int(element)}"]').first
         loc.click(timeout=8000)
         loc.fill(text, timeout=8000)
@@ -363,16 +415,17 @@ def browser_select(element: int, option: str) -> str:
 
 
 def browser_press(key: str) -> str:
-    """Press a key in the page: Tab, Escape, ArrowDown, PageDown. Enter is not allowed here; use browser_type with press_enter or browser_click.
+    """Press a key in the page: Tab, Escape, arrow keys, PageDown, PageUp, Home or End. Enter and Space are not allowed here; use browser_type with press_enter or browser_click.
 
     Args:
         key: Key name.
     """
     def f():
-        if key.strip().lower() in ("enter", "return"):
-            return "Blocked: use browser_type(..., press_enter=True) for search boxes, or browser_click for buttons."
+        if key.strip().lower() not in SAFE_KEYS:
+            return "Blocked: that key could press a button. Use browser_type(..., press_enter=True) for search boxes, or browser_click for buttons."
         page = _page()
-        page.keyboard.press(key)
+        page.keyboard.press({k.lower(): k for k in ("Tab", "Escape", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "PageDown",
+                                                    "PageUp", "Home", "End")}[key.strip().lower()])
         _settle(page, 0.6)
         return _state_text(_state["page"])
     return _wrap(f)()
@@ -442,7 +495,7 @@ def browser_click_final(element: int, summary: str) -> str:
         if not info:
             return "Element not found. Call browser_state to refresh the numbers."
         expected = _pending_label.pop(str(element), None)
-        if expected is not None and expected != info["label"]:
+        if expected != (info["label"], page.url.split("#")[0]):  # also when the button could not be read for the question
             return "The page changed after you asked for confirmation, so nothing was clicked. Review the page again."
         page.locator(f'[data-agid="{int(element)}"]').first.click(timeout=8000)
         _settle(page, 2.0)
@@ -473,12 +526,14 @@ def browser_close() -> str:
 
 def confirm_context(args: dict) -> dict:
     """Extra details shown on the confirm card for browser_click_final: the real button text and page address."""
+    _pending_label.pop(str(args.get("element")), None)  # an older answer must not approve this click
+
     def f():
         page = _page()
         info = _info(page, args.get("element", 0))
         if not info:
             return {"page": page.url[:120], "button": "(element not found)"}
-        _pending_label[str(args.get("element"))] = info["label"]
+        _pending_label[str(args.get("element"))] = (info["label"], page.url.split("#")[0])
         return {"page": urlparse(page.url).netloc + urlparse(page.url).path[:60], "button": info["label"]}
     try:
         return _run(f, timeout=20)

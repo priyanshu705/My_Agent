@@ -38,7 +38,7 @@ def test_voice_follows_language_and_gender(text, choice, voice):
 def test_api_returns_mp3_when_enabled(monkeypatch):
     calls = fake_edge(monkeypatch, [{"type": "audio", "data": b"ab"}, {"type": "SentenceBoundary"}, {"type": "audio", "data": b"c"}])
     monkeypatch.setenv("EDGE_TTS", "1")
-    r = TestClient(main.app, client=("127.0.0.1", 50000)).post("/api/tts", json={"text": " Hello ", "voice": "Sulafat"})
+    r = TestClient(main.app, client=("127.0.0.1", 50000), base_url="http://localhost:8000").post("/api/tts", json={"text": " Hello ", "voice": "Sulafat"})
     assert r.status_code == 200 and r.headers["content-type"] == "audio/mpeg" and r.content == b"abc"
     assert calls == [("Hello", "en-IN-NeerjaExpressiveNeural")]
 
@@ -47,7 +47,7 @@ def test_api_returns_mp3_when_enabled(monkeypatch):
 def test_api_reports_503_so_the_browser_voice_takes_over(monkeypatch, kwargs):
     fake_edge(monkeypatch, **kwargs)
     monkeypatch.setenv("EDGE_TTS", "1")
-    r = TestClient(main.app, client=("127.0.0.1", 50000)).post("/api/tts", json={"text": "Hello", "voice": "Sulafat"})
+    r = TestClient(main.app, client=("127.0.0.1", 50000), base_url="http://localhost:8000").post("/api/tts", json={"text": "Hello", "voice": "Sulafat"})
     assert r.status_code == 503 and "Edge voice" in r.json()["detail"]
 
 
@@ -55,5 +55,5 @@ def test_off_by_default_never_calls_edge(monkeypatch):
     calls = fake_edge(monkeypatch, [{"type": "audio", "data": b"x"}])
     monkeypatch.delenv("EDGE_TTS", raising=False)
     monkeypatch.delenv("KOKORO_TTS", raising=False)
-    r = TestClient(main.app, client=("127.0.0.1", 50000)).post("/api/tts", json={"text": "Hello"})
+    r = TestClient(main.app, client=("127.0.0.1", 50000), base_url="http://localhost:8000").post("/api/tts", json={"text": "Hello"})
     assert r.status_code == 503 and calls == []

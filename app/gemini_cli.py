@@ -57,7 +57,8 @@ def ask_gemini_pro(task: str) -> str:
     model = os.getenv("GEMINI_CLI_MODEL", "").strip()
     if model and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", model):
         args += ["-m", model]
-    env = {k: v for k, v in os.environ.items() if k not in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GEMINI_TTS_KEY")}  # use the Google login
+    env = {k: v for k, v in os.environ.items() if k not in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GEMINI_TTS_KEY", "LLM_ROUTER_KEY",
+                                                              "ACCESS_PIN", "CLOUD_PIN")}  # use the Google login
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     try:
         r = subprocess.run(args, input=task, capture_output=True, text=True, encoding="utf-8", errors="replace",

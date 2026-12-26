@@ -7,6 +7,7 @@ The agent itself only listens on 127.0.0.1. The tunnel is the only way in, and e
 from outside must log in with ACCESS_PIN first. Risky actions still ask you to confirm.
 """
 
+import hashlib
 import os
 import re
 import shutil
@@ -25,11 +26,13 @@ except ImportError:
     pass
 
 PORT = int(os.getenv("PORT", "8000"))
-UI_URL = os.getenv("UI_URL", "https://my-agent-ui-three.vercel.app").rstrip("/")
 DATA = ROOT / "data"
 TUNNEL_FILE = DATA / "tunnel_url.txt"
 LINK_FILE = DATA / "phone_link.txt"
-CF_URL = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
+# One fixed version, checked against its SHA-256 before it is ever run. To update: change all three together.
+CF_VERSION = "2026.12.2"
+CF_SHA256 = "6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264"
+CF_URL = f"https://github.com/cloudflare/cloudflared/releases/download/{CF_VERSION}/cloudflared-windows-amd64.exe"
 URL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 NO_BROWSER = "--no-browser" in sys.argv
 
@@ -38,20 +41,29 @@ def say(msg: str) -> None:
     print(msg, flush=True)
 
 
+def is_genuine(path: Path) -> bool:
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest() == CF_SHA256 if sys.version_info >= (3, 11) else \
+            hashlib.sha256(f.read()).hexdigest() == CF_SHA256
+
+
 def find_cloudflared() -> str:
     found = shutil.which("cloudflared")
     if found:
         return found
     base = Path(os.getenv("LOCALAPPDATA", Path.home())) / "My_Agent"
     exe = base / ("cloudflared.exe" if os.name == "nt" else "cloudflared")
-    if exe.exists():
+    if exe.exists() and (os.name != "nt" or is_genuine(exe)):
         return str(exe)
     if os.name != "nt":
         raise SystemExit("cloudflared install karo: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/")
-    say("cloudflared pehli baar download ho raha hai (~30 MB)...")
+    say(f"cloudflared {CF_VERSION} download ho raha hai (~30 MB)...")
     base.mkdir(parents=True, exist_ok=True)
     tmp = exe.with_suffix(".part")
     urllib.request.urlretrieve(CF_URL, tmp)
+    if not is_genuine(tmp):
+        tmp.unlink(missing_ok=True)
+        raise SystemExit("cloudflared ka download sahi nahi hai (checksum match nahi hua), isliye use nahi chalaya. Dobara try karo.")
     tmp.replace(exe)
     return str(exe)
 
@@ -92,10 +104,10 @@ def start_tunnel(exe: str):
 
 def publish(url: str) -> str:
     DATA.mkdir(exist_ok=True)
-    link = f"{UI_URL}/#connect={url}"
+    """The tunnel address itself is the link: this PC serves the web page and the sign-in there."""
     TUNNEL_FILE.write_text(url, encoding="utf-8")
-    LINK_FILE.write_text(link, encoding="utf-8")
-    return link
+    LINK_FILE.write_text(url, encoding="utf-8")
+    return url
 
 
 def main() -> None:

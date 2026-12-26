@@ -28,7 +28,7 @@ try: ww.Detector(model="nope"); check("unknown model raises", False)
 except RuntimeError: check("unknown model raises", True)
 from fastapi.testclient import TestClient
 from app import main
-c = TestClient(main.app, client=("127.0.0.1", 50000))
+c = TestClient(main.app, client=("127.0.0.1", 50000), base_url="http://localhost:8000")
 check("config says oww", c.get("/api/config").json()["wake_engine"] == "oww")
 check("/api/wake shape", set(c.get("/api/wake").json()) == {"seq", "running", "error"})
 print(ok, "passed", bad, "failed"); sys.exit(bad > 0)

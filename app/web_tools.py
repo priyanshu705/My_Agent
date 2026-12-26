@@ -35,6 +35,20 @@ def is_public_url(url: str) -> bool:
         return not re.fullmatch(r"[0-9a-fx.]+", host)
 
 
+def is_known_site(site: str) -> bool:
+    """True for a site name or address that belongs to one of the sites built into the agent."""
+    from .browser_tools import SITES as SHOPS
+    key = site.lower().strip()
+    if key in SITES or key in SHOPS:
+        return True
+    try:
+        host = (urllib.parse.urlsplit(key if "://" in key else "https://" + key).hostname or "").removeprefix("www.")
+        known = {(urllib.parse.urlsplit(u).hostname or "").removeprefix("www.") for u in (*SITES.values(), *SHOPS.values())}
+    except ValueError:
+        return False
+    return any(host == k or host.endswith("." + k) for k in known)
+
+
 def open_website(site: str) -> str:
     """Open a website in the PC browser. Accepts a known name ('youtube', 'gmail') or a URL.
 

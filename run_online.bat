@@ -17,5 +17,6 @@ findstr /b /r /c:"ACCESS_PIN=.......*" .env >nul 2>&1 || (
   exit /b
 )
 
+call build_ui.bat
 python online.py
 pause

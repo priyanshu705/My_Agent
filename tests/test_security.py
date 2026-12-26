@@ -93,7 +93,7 @@ def test_rate_limiter():
 def client(monkeypatch):
     from app import main
     main._agent = None
-    return TestClient(main.app, client=("127.0.0.1", 50000))
+    return TestClient(main.app, client=("127.0.0.1", 50000), base_url="http://localhost:8000")
 
 
 def _ask(c, sid="s1"):

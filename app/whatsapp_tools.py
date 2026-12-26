@@ -9,7 +9,6 @@ WhatsApp changes its web page often; if something stops working, the selectors
 at the top of this file are the place to update.
 """
 
-import json
 import os
 import re
 import threading
@@ -19,9 +18,9 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from .contacts_tools import resolve_contact
+from .contacts_tools import _norm_phone, find_matches
 
-from .util import atomic_write, local_now
+from .util import data_lock, local_now, read_json, write_json
 
 ROOT = Path(__file__).resolve().parent.parent
 PROFILE_DIR = ROOT / "data" / "wa_profile"
@@ -51,7 +50,7 @@ SEL = {
 _pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="whatsapp")  # Playwright must stay on one thread
 _state = {"pw": None, "ctx": None, "page": None}
 _sent_times: deque = deque()
-_lock = threading.Lock()
+_lock = data_lock
 
 
 # ---------------- browser plumbing (runs on the worker thread) ----------------
@@ -157,7 +156,31 @@ def _open_chat_by_number(page, phone: str) -> str:
     return phone
 
 
-def _open_chat_by_name(page, name: str) -> str:
+# Each chat row's own name: the first titled text in the row. Later ones can be the last message, which must never be
+# mistaken for a person. With a wanted title it returns that element, else the list of names.
+CHAT_ROWS_JS = """(want) => {
+  const rows = [...document.querySelectorAll('#pane-side [role="listitem"], #pane-side [role="row"]')];
+  const all = rows.length ? rows.map(r => r.querySelector('span[title]')) : [...document.querySelectorAll('#pane-side span[title]')];
+  const names = [...new Set(all.filter(Boolean))];
+  return want === null ? names.map(e => e.getAttribute('title')) : names.find(e => e.getAttribute('title') === want) || null;
+}"""
+
+
+def pick_chat(titles: list[str], name: str) -> str:
+    """The one chat this name means: the exact name if there is one, else the only chat containing it. Never a guess."""
+    want = name.strip().lower()
+    titles = list(dict.fromkeys(t for t in titles if t))
+    exact = [t for t in titles if t.strip().lower() == want]
+    hits = exact or [t for t in titles if want and want in t.lower()]
+    if not hits:
+        raise LookupError(f"'{name}' was not found in the WhatsApp chat list.")
+    if len(hits) > 1:
+        raise LookupError(f"Several WhatsApp chats match '{name}': " + "; ".join(hits[:6]) + ". Ask the user which one, then use that full name.")
+    return hits[0]
+
+
+def _find_chat(page, name: str) -> str:
+    """Search the chat list and return the exact title of the one chat that matches."""
     search = _first(page, "search", 10000)
     if not search:
         _debug(page)
@@ -167,14 +190,22 @@ def _open_chat_by_name(page, name: str) -> str:
     page.keyboard.press("Backspace")
     page.keyboard.insert_text(name)
     page.wait_for_timeout(2000)
-    pattern = re.compile(re.escape(name), re.I)
-    hit = page.locator("#pane-side span[title]").filter(has_text=pattern).first
-    if not hit.count():
+    try:
+        return pick_chat(page.evaluate(CHAT_ROWS_JS, None), name)
+    except LookupError:
         page.keyboard.press("Control+A")
         page.keyboard.press("Backspace")
         page.keyboard.press("Escape")
-        raise LookupError(f"'{name}' was not found in the WhatsApp chat list.")
-    title = hit.get_attribute("title") or name
+        raise
+
+
+def _open_chat_by_name(page, name: str, exact: bool = False) -> str:
+    title = _find_chat(page, name)
+    if exact and title != name:
+        raise LookupError(f"The chat '{name}' you confirmed is no longer in the list, so nothing was sent.")
+    hit = page.evaluate_handle(CHAT_ROWS_JS, title).as_element()
+    if hit is None:
+        raise LookupError(f"The chat '{title}' disappeared from the list, so nothing was opened. Try again.")
     hit.click()
     if not _first(page, "compose", 10000):
         _debug(page)
@@ -183,7 +214,7 @@ def _open_chat_by_name(page, name: str) -> str:
 
 
 def _open_chat(page, target: dict) -> str:
-    return _open_chat_by_number(page, target["phone"]) if target.get("phone") else _open_chat_by_name(page, target["name"])
+    return _open_chat_by_number(page, target["phone"]) if target.get("phone") else _open_chat_by_name(page, target["name"], target.get("exact", False))
 
 
 def _attach_file(page, path: Path, caption: str):
@@ -292,17 +323,57 @@ def _run(fn, *args, timeout=150):
         return f"WhatsApp error: {e}"
 
 
+CHAT = "chat:"  # a recipient the user already confirmed by its exact chat title
+
+
+def recipient_name(to: str) -> str:
+    return to.removeprefix(CHAT)
+
+
 def _target(to: str) -> dict:
-    """Turn 'Jyotish' or '98765 43210' into {'phone': ..} or {'name': ..}."""
+    """Turn 'Jyotish' or '98765 43210' into {'phone': ..} or {'name': ..}. Raises LookupError when several numbers match."""
+    if to.startswith(CHAT):
+        return {"name": recipient_name(to), "label": recipient_name(to), "exact": True}
     digits = re.sub(r"\D", "", to)
-    if len(digits) >= 10 and len(digits) >= len(re.sub(r"\s", "", to)) - 2:
-        if len(digits) == 10:
-            digits = "91" + digits
-        return {"phone": digits, "label": to}
-    found = resolve_contact(to)
-    if found.get("phone"):
-        return {"phone": found["phone"], "label": f"{found['name']} ({found['phone']})"}
+    if len(digits) >= 8 and len(digits) >= len(re.sub(r"\s", "", to)) - 2:
+        phone = _norm_phone(to)
+        if not phone:
+            raise LookupError(f"{to} needs its country code. Ask the user for the full number, for example +1 415 555 0123.")
+        return {"phone": phone, "label": f"+{phone}"}
+    found = [m for m in find_matches(to) if m["phone"]]
+    found = [m for m in found if m["name"].strip().lower() == to.strip().lower()] or found
+    people = {m["phone"]: m["name"] for m in reversed(found)}
+    if len(people) > 1:
+        raise LookupError(f"Several contacts match '{to}': " + "; ".join(f"{n} (+{p})" for p, n in list(people.items())[:6])
+                          + ". Ask the user which one, then use that phone number.")
+    for phone, name in people.items():
+        return {"phone": phone, "label": f"{name} (+{phone})"}
     return {"name": to, "label": to}
+
+
+def prepare_recipient(args: dict) -> tuple[dict, str, str]:
+    """Settle WHO gets a message before the user is asked. Returns (args with the fixed recipient, what to show, error).
+    The confirmed recipient is then used as it is, so it cannot turn into somebody else between the question and sending."""
+    to = str(args.get("to") or "").strip()
+    if not to:
+        return args, "", "Who should get it? Give a name or a phone number."
+    try:
+        target = _target(recipient_name(to))
+    except LookupError as e:
+        return args, "", str(e)
+    if target.get("phone"):
+        return {**args, "to": "+" + target["phone"]}, target["label"], ""
+
+    def look():
+        page = _launch()
+        status = _ready(page)
+        if status != "ok":
+            return "", ("WhatsApp is not logged in. Scan the QR code in the open window with your phone, then ask again."
+                        if status == "qr" else "WhatsApp Web did not load. Check your internet connection.")
+        return _find_chat(page, target["name"]), ""
+    found = _run(look)
+    title, error = found if isinstance(found, tuple) else ("", found)
+    return ({**args, "to": CHAT + title}, f"{title} (WhatsApp chat)", "") if title else (args, "", error)
 
 
 # ---------------- AI tools ----------------
@@ -316,7 +387,11 @@ def whatsapp_send(to: str, message: str) -> str:
     """
     if not message.strip():
         return "The message is empty."
-    return _run(_do_send, _target(to), message)
+    try:
+        target = _target(to)
+    except LookupError as e:
+        return str(e)
+    return _run(_do_send, target, message)
 
 
 def whatsapp_send_file(to: str, file_path: str, caption: str = "") -> str:
@@ -335,7 +410,11 @@ def whatsapp_send_file(to: str, file_path: str, caption: str = "") -> str:
         return f"File not found: {file_path}. Use search_files first to get the correct path."
     if p.stat().st_size > 100 * 1024 * 1024:
         return "The file is larger than 100 MB and cannot be sent on WhatsApp."
-    return _run(_do_send, _target(to), caption, str(p))
+    try:
+        target = _target(to)
+    except LookupError as e:
+        return str(e)
+    return _run(_do_send, target, caption, str(p))
 
 
 def whatsapp_unread(limit: int = 10) -> str:
@@ -354,21 +433,21 @@ def whatsapp_read_chat(contact: str, count: int = 10) -> str:
         contact: Contact name or phone number.
         count: How many recent messages.
     """
-    return _run(_do_read_chat, _target(contact), int(count))
+    try:
+        target = _target(contact)
+    except LookupError as e:
+        return str(e)
+    return _run(_do_read_chat, target, int(count))
 
 
 # ---------------- scheduled messages ----------------
 
 def _load_sched() -> list:
-    try:
-        return json.loads(SCHEDULE_FILE.read_text(encoding="utf-8"))
-    except Exception:
-        return []
+    return read_json(SCHEDULE_FILE, [])
 
 
 def _save_sched(items: list):
-    SCHEDULE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(SCHEDULE_FILE, json.dumps(items, ensure_ascii=False, indent=2))
+    write_json(SCHEDULE_FILE, items)
 
 
 def whatsapp_schedule(to: str, message: str, at_time: str, file_path: str = "") -> str:
@@ -397,7 +476,7 @@ def whatsapp_schedule(to: str, message: str, at_time: str, file_path: str = "") 
         items.append({"to": to, "message": message, "file": file_path, "due": due.strftime("%Y-%m-%d %H:%M"),
                       "status": "pending"})
         _save_sched(items)
-    return f"Scheduled: WhatsApp to {to} on {due:%d %b at %I:%M %p} (the PC and agent must stay on)."
+    return f"Scheduled: WhatsApp to {recipient_name(to)} on {due:%d %b at %I:%M %p} (the PC and agent must stay on)."
 
 
 def whatsapp_list_scheduled() -> str:
@@ -405,7 +484,7 @@ def whatsapp_list_scheduled() -> str:
     items = [i for i in _load_sched() if i["status"] == "pending"]
     if not items:
         return "No scheduled WhatsApp messages."
-    return "\n".join(f"{n+1}. {i['due']} -> {i['to']}: {i['message'][:60]}" for n, i in enumerate(items))
+    return "\n".join(f"{n+1}. {i['due']} -> {recipient_name(i['to'])}: {i['message'][:60]}" for n, i in enumerate(items))
 
 
 def whatsapp_cancel_scheduled(number: int) -> str:

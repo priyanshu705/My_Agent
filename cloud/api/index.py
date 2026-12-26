@@ -16,6 +16,7 @@ import html
 import json
 import os
 import re
+import secrets
 import time
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
@@ -175,7 +176,34 @@ def ping():
 
 
 class LoginIn(BaseModel):
-    pin: str
+    pin: str = Field(max_length=200)
+
+
+LOGIN_WINDOW = 900  # seconds
+LOGIN_PER_IP, LOGIN_TOTAL = 5, 40  # PIN tries per window: from one address, and from everywhere together
+
+
+def claim_login_try(ip: str) -> None:
+    """Count this try BEFORE the PIN is looked at. Every try first adds its own row and then counts all rows, so of many
+    simultaneous tries only the allowed number can ever get through (a read-then-write counter lets them all pass)."""
+    prefix = f"pin:{int(time.time() // LOGIN_WINDOW)}:"
+    stamp = now().isoformat()
+    sb("POST", "agent_kv", body={"key": f"{prefix}{ip}:{secrets.token_hex(8)}", "value": {}, "updated_at": stamp}, prefer="return=minimal")
+    keys = [r["key"] for r in sb("GET", "agent_kv", {"key": f"like.{prefix}*", "select": "key", "limit": "1000"})]
+    if len(keys) > LOGIN_TOTAL or sum(k.startswith(f"{prefix}{ip}:") for k in keys) > LOGIN_PER_IP:
+        wait = LOGIN_WINDOW - int(time.time() % LOGIN_WINDOW)
+        raise HTTPException(429, f"Too many sign-in attempts. Try again in {wait // 60 + 1} minutes.")
+
+
+def clear_login_tries(ip: str) -> None:
+    """After a correct PIN: this address starts fresh, and rows of earlier windows are removed. Best effort."""
+    try:
+        window = int(time.time() // LOGIN_WINDOW)
+        sb("DELETE", "agent_kv", {"key": f"like.pin:{window}:{ip}:*"}, prefer="return=minimal")
+        old = (now() - timedelta(seconds=2 * LOGIN_WINDOW)).isoformat()
+        sb("DELETE", "agent_kv", {"key": "like.pin:*", "updated_at": f"lte.{old}"}, prefer="return=minimal")
+    except HTTPException as e:
+        log.warning("login cleanup failed: %s", e.detail)
 
 
 @app.post("/api/login")
@@ -187,6 +215,7 @@ def login(body: LoginIn, request: Request):
     rec = kv_get("fail:" + ip) or {"n": 0, "until": 0}
     if rec.get("until", 0) > time.time():
         raise HTTPException(429, f"Too many failed attempts. Try again in {int(rec['until'] - time.time())} seconds.")
+    claim_login_try(ip)
     if not hmac.compare_digest(body.pin.encode(), pin.encode()):
         rec["n"] = rec.get("n", 0) + 1
         if rec["n"] >= 5:
@@ -195,6 +224,7 @@ def login(body: LoginIn, request: Request):
         raise HTTPException(401, "Incorrect PIN.")
     if rec.get("n"):
         kv_set("fail:" + ip, {"n": 0, "until": 0})
+    clear_login_tries(ip)
     return {"ok": True, "token": make_token()}
 
 
@@ -537,6 +567,8 @@ def activity(session_id: str = ""):
 # (including the browser automation) and posts the result. Nothing on the PC is exposed to the internet.
 
 PC_ONLINE_SECS = 35
+JOB_TTL = 150  # seconds a command waits for the PC. After that the user is told it did not run, so it must never run.
+JOB_EXPIRED = "Your PC did not pick this up in time, so it was cancelled and will not run. Make sure the PC agent is running and online, then ask again."
 
 
 def pc_online() -> bool:
@@ -558,12 +590,20 @@ class PcProgressIn(BaseModel):
     label: str = Field(default="", max_length=200)
 
 
+def expire_jobs(cutoff: str) -> None:
+    """Close commands the PC never picked up. The status filter means a job is either run or cancelled, never both."""
+    sb("PATCH", "agent_jobs", {"status": "eq.pending", "created_at": f"lte.{cutoff}"},
+       {"status": "done", "result": {"reply": JOB_EXPIRED, "error": "expired"}, "updated_at": now().isoformat()}, prefer="return=minimal")
+
+
 @app.get("/api/pc/poll")
 def pc_poll():
     kv_set("pc_seen", {"t": time.time()})
     end, i = time.time() + 20, 0
+    expire_jobs((now() - timedelta(seconds=JOB_TTL)).isoformat())
     while True:
-        rows = sb("GET", "agent_jobs", {"status": "eq.pending", "order": "id.asc", "limit": "1", "select": "id,session_id,kind,payload"})
+        cutoff = (now() - timedelta(seconds=JOB_TTL)).isoformat()
+        rows = sb("GET", "agent_jobs", {"status": "eq.pending", "created_at": f"gt.{cutoff}", "order": "id.asc", "limit": "1", "select": "id,session_id,kind,payload"})
         if rows:
             j = rows[0]
             got = sb("PATCH", "agent_jobs", {"id": f"eq.{j['id']}", "status": "eq.pending"}, {"status": "running", "updated_at": now().isoformat()})
@@ -635,8 +675,13 @@ def job_status(jid: int):
     j = rows[0]
     if j["status"] != "done":
         age = (now() - datetime.fromisoformat(j["created_at"].replace("Z", "+00:00"))).total_seconds()
-        if j["status"] == "pending" and age > 150:
-            return {"status": "expired", "reply": "Your PC did not pick this up. Make sure the PC agent is running and online."}
+        if j["status"] == "pending" and age > JOB_TTL:
+            expire_jobs((now() - timedelta(seconds=JOB_TTL)).isoformat())
+            again = sb("GET", "agent_jobs", {"id": f"eq.{jid}", "select": "status,result"})
+            j.update(again[0] if again else {})  # cancelled now, or claimed by the PC a moment ago
+    if (j["result"] or {}).get("error") == "expired":
+        return {"status": "expired", "reply": JOB_EXPIRED}
+    if j["status"] != "done":
         if age > 900:
             return {"status": "expired", "reply": "This task took too long and was stopped waiting."}
         return {"status": "running"}
@@ -696,7 +741,18 @@ def _words(text: str) -> set:
     return {w for w in re.findall(r"[\w\u0900-\u097f]{3,}", (text or "").lower())}
 
 
+_FILLER = {"user", "the", "a", "an", "i", "my", "me", "is", "am", "are", "mera", "meri", "mere", "mujhe", "hai", "ka", "ki", "ke", "ko"}
+
+
 def _same(a: str, b: str) -> bool:
+    """The same words apart from filler and the user's own name. Another person, number or "not" is a different fact."""
+    skip = _FILLER | set(env("USER_NAME", "Om").lower().split())
+    wa, wb = ({w for w in re.findall(r"[\w\u0900-\u097f]+", x.lower()) if w not in skip} for x in (a, b))
+    return wa == wb if wa and wb else a.strip().lower() == b.strip().lower()
+
+
+def _similar(a: str, b: str) -> bool:
+    """Facts that may be about the same thing: only mentioned, never deleted."""
     wa, wb = _words(a), _words(b)
     if not wa or not wb:
         return a.strip().lower() == b.strip().lower()
@@ -711,23 +767,27 @@ def tool_remember_fact(fact: str) -> str:
     fact = " ".join(str(fact).split())[:300]
     if not fact:
         return "There was nothing to remember."
-    old = [r for r in facts_rows() if _same(r["text"], fact)]
+    rows = facts_rows()
+    old = [r for r in rows if _same(r["text"], fact)]
+    sb("POST", "agent_facts", body={"text": fact}, prefer="return=minimal")  # first, so a failure never loses the old one
     for r in old:
         sb("DELETE", "agent_facts", {"id": f"eq.{r['id']}"}, prefer="return=minimal")
-    sb("POST", "agent_facts", body={"text": fact}, prefer="return=minimal")
+    like = [r for r in rows if r not in old and _similar(r["text"], fact)]
+    if like:
+        return ("Saved. A similar fact is still saved: " + "; ".join(f"{r['id']}. {r['text']}" for r in like[-3:])
+                + ". Forget it if it is out of date.")
     return "Updated what I remembered." if old else "Saved. I will remember that."
 
 
 def tool_list_facts(search: str = "") -> str:
-    rows = [(n + 1, r["text"]) for n, r in enumerate(facts_rows()) if search.lower() in r["text"].lower()]
+    rows = [(r["id"], r["text"]) for r in facts_rows() if search.lower() in r["text"].lower()]
     return "\n".join(f"{n}. {t}" for n, t in rows[-40:]) or "I have not saved any matching facts."
 
 
 def tool_forget_fact(what: str) -> str:
     rows, what = facts_rows(), str(what).strip()
     if what.isdigit():
-        i = int(what) - 1
-        gone = [rows[i]] if 0 <= i < len(rows) else []
+        gone = [r for r in rows if r["id"] == int(what)]  # the number is the row id, so it never moves
         if not gone:
             return "There is no fact with that number."
     else:
@@ -735,7 +795,7 @@ def tool_forget_fact(what: str) -> str:
         gone = [r for r in rows if what.lower() in r["text"].lower() or (ww and ww <= _words(r["text"]))]
         if len(gone) > 1:
             return "Several facts match, so I forgot nothing. Say which number: " + "; ".join(
-                f"{rows.index(r) + 1}. {r['text']}" for r in gone[:6])
+                f"{r['id']}. {r['text']}" for r in gone[:6])
         if not gone:
             return "No remembered fact matches that."
     sb("DELETE", "agent_facts", {"id": f"eq.{gone[0]['id']}"}, prefer="return=minimal")
@@ -1167,7 +1227,7 @@ TOOLS = {
     "add_reminder": (add_reminder, _decl("add_reminder", "Remind the user after N minutes.", {"text": S, "minutes": I})),
     "list_reminders": (tool_list_reminders, _decl("list_reminders", "Show pending reminders.")),
     "web_search": (tool_web_search, _decl("web_search", "Search the web (Google) for current facts, news, prices, anything recent.", {"query": S})),
-    "remember_fact": (tool_remember_fact, _decl("remember_fact", "Remember a lasting fact about the user (preferences, people, details). Replaces an older fact that says the same.", {"fact": S})),
+    "remember_fact": (tool_remember_fact, _decl("remember_fact", "Remember a lasting fact about the user (preferences, people, details). Replaces an older fact with the same words; a similar one is kept and mentioned, so call forget_fact with its number if the new one replaces it.", {"fact": S})),
     "list_facts": (tool_list_facts, _decl("list_facts", "List remembered facts with numbers.", {"search": S}, [])),
     "forget_fact": (tool_forget_fact, _decl("forget_fact", "Forget a remembered fact by its number from list_facts or by words from it.", {"what": S})),
     "delete_note": (tool_delete_note, _decl("delete_note", "Delete a note by words from its text.", {"text": S})),
@@ -1674,6 +1734,7 @@ def session_messages(sid: str):
 @app.delete("/api/sessions/{sid}")
 def delete_session(sid: str):
     check_sid(sid)
+    sb("DELETE", "agent_messages", {"session_id": f"eq.{sid}"}, prefer="return=minimal")  # not left to the database to do
     sb("DELETE", "agent_sessions", {"id": f"eq.{sid}"}, prefer="return=minimal")
     return {"ok": True}
 

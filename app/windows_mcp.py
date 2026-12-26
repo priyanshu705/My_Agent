@@ -26,6 +26,13 @@ import threading
 from . import browser_tools as bt
 
 ALLOWED_MCP_TOOLS = "Snapshot,Click,Type,Scroll,Shortcut,App,Wait"
+# Pinned: the last release for Python 3.12, with its dependencies as they were on this date. Test before changing.
+WINDOWS_MCP_VERSION, PACKAGES_UNTIL = "0.8.5", "2026-12-26"
+# What the helper program may see from our environment. Never the API keys or PINs in .env.
+SAFE_ENV = {"PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "TEMP", "TMP", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "HOME",
+            "USERNAME", "USERDOMAIN", "COMPUTERNAME", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "ALLUSERSPROFILE", "PUBLIC", "PROGRAMFILES",
+            "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432", "OS",
+            "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "SESSIONNAME", "LANG", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE"}
 CALL_TIMEOUT = float(os.getenv("WINDOWS_MCP_TIMEOUT", "40"))
 
 # name = one of the elements parsed from the last snapshot
@@ -37,6 +44,11 @@ SAFE_SHORTCUTS = {
     "win+d", "win+up", "win+down", "pageup", "pagedown", "home", "end", "f5", "esc", "escape", "f11",
 }
 _DIRECTIONS = {"up", "down", "left", "right"}
+
+
+def child_env() -> dict:
+    env = {k: v for k, v in os.environ.items() if k.upper() in SAFE_ENV or k.upper().startswith(("UV_", "WINDOWS_MCP_"))}
+    return {**env, "ANONYMIZED_TELEMETRY": "false"}
 
 
 def enabled() -> bool:
@@ -107,13 +119,13 @@ class _Client:
         if custom:
             parts = shlex.split(custom, posix=(os.name != "nt"))
             return parts[0], parts[1:]
-        return "uvx", ["--python", "3.12", "windows-mcp", "serve", "--tools", ALLOWED_MCP_TOOLS]
+        return "uvx", ["--python", "3.12", "--exclude-newer", PACKAGES_UNTIL, f"windows-mcp@{WINDOWS_MCP_VERSION}", "serve", "--tools", ALLOWED_MCP_TOOLS]
 
     async def _main(self):
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
         cmd, args = self._command()
-        env = {**os.environ, "ANONYMIZED_TELEMETRY": "false"}
+        env = child_env()
         self._stop = asyncio.Event()
         try:
             async with stdio_client(StdioServerParameters(command=cmd, args=args, env=env)) as (r, w):

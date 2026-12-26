@@ -81,7 +81,7 @@ def test_delete_note_todo_and_clear_done(memfile):
     assert [n["text"] for n in mem._load()["notes"]] == ["second"]
     mem.add_todo("a"); mem.add_todo("b"); mem.complete_todo(1)
     assert "Removed 1" in mem.delete_todo(clear_done=True)
-    assert "b" in mem.delete_todo(1) and mem._load()["todos"] == []
+    assert "b" in mem.delete_todo(2) and mem._load()["todos"] == []  # b keeps its number
     assert "no task" in mem.delete_todo(5).lower()
 
 
@@ -91,7 +91,7 @@ def test_cancel_and_snooze_reminders(memfile):
     assert "Snoozed" in mem.snooze_reminder("mom", 5)
     due = mem._load()["reminders"][0]["due"]
     assert datetime.strptime(due, "%Y-%m-%d %H:%M") <= util.local_now() + timedelta(minutes=6)
-    assert "Cancelled" in mem.cancel_reminder("2")  # numbers follow list_reminders (sorted by time)
+    assert "Cancelled" in mem.cancel_reminder("2")  # numbers as shown by list_reminders
     assert [r["text"] for r in mem._load()["reminders"]] == ["call mom"]
     # a reminder that already fired can be brought back
     db = mem._load(); db["reminders"][0]["fired"] = True; mem._save(db)
@@ -333,7 +333,7 @@ def test_stream_endpoint_sends_deltas_then_done(monkeypatch):
             return {"reply": "Hello Om.", "actions": []}
     monkeypatch.setattr(main, "_agent", FakeAgent())
     monkeypatch.setattr(main.dashboard, "record", lambda *a: None)
-    c = TestClient(main.app, client=("127.0.0.1", 50000))
+    c = TestClient(main.app, client=("127.0.0.1", 50000), base_url="http://localhost:8000")
     r = c.post("/api/chat/stream", json={"text": "hi", "session_id": "abc"})
     lines = [json.loads(x) for x in r.text.strip().splitlines()]
     assert r.status_code == 200 and [e["type"] for e in lines] == ["delta", "delta", "done"]
@@ -350,7 +350,7 @@ def test_stream_endpoint_works_with_agents_without_emit(monkeypatch):
             return {"reply": "demo", "actions": []}
     monkeypatch.setattr(main, "_agent", Old())
     monkeypatch.setattr(main.dashboard, "record", lambda *a: None)
-    c = TestClient(main.app, client=("127.0.0.1", 50000))
+    c = TestClient(main.app, client=("127.0.0.1", 50000), base_url="http://localhost:8000")
     lines = [json.loads(x) for x in c.post("/api/chat/stream", json={"text": "hi"}).text.splitlines()]
     assert lines == [{"type": "done", "result": {"reply": "demo", "actions": []}}]
 

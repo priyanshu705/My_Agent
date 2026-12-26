@@ -78,7 +78,7 @@ check("H normal result returned", "Rs 499" in out and "Stopped" not in out, out[
 
 # pure checks
 check("P Apply now blocked", ba.check_click("Apply now") is not None)
-check("P Easy Apply allowed to be refused? (Easy Apply opens form)", ba.check_click("Easy Apply") is None)
+check("P Easy Apply blocked", ba.check_click("Easy Apply") is not None)
 check("P Add to cart allowed", ba.check_click("Add to cart") is None)
 check("P Continue on payment url blocked", ba.check_click("Continue", "https://x.com/payment/step2") is not None)
 check("P Continue on product page allowed", ba.check_click("Continue shopping", "https://www.amazon.in/s?k=rice") is None)
