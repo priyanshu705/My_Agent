@@ -8,11 +8,17 @@ This project is API-only. The UI is the Next.js app in `web/` (deploy it as its 
 
 ## Database (Supabase)
 
-`migrations/20261225_memory_profile.sql` is already applied to the project. For another Supabase project, run it
-once in the SQL editor. It adds the tables for remembered facts (`agent_facts`), the booking profile
-(`agent_profile`) and summaries of past chats (`agent_summaries`). Like the other tables, Row Level Security is on
-with no policies, so only this server (with the service key) can read or write them. Without these tables the
-agent still chats; memory is simply left out.
+For a new Supabase project, run these in the SQL editor, in this order:
+
+1. `migrations/20261201_base_tables.sql`: sessions, messages, to-dos, notes, reminders, PC jobs and `agent_kv`
+   (sign-in counters, pending confirmations, live status, Google sign-in). The app cannot start a chat or sign you in without it.
+2. `migrations/20261225_memory_profile.sql`: remembered facts, the booking profile and summaries of past chats. Without
+   these three the agent still chats; memory is simply left out.
+
+Set `SUPABASE_URL` as well as `SUPABASE_SERVICE_KEY`. Row Level Security is on with no policies, so only this server (with
+the service key) can read or write the tables. The files only create what is missing.
+
+Sign-in: 5 tries per address and 40 in total every 15 minutes.
 
 ## What the cloud version can do
 

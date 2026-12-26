@@ -49,7 +49,66 @@ def atomic_write(path: Path, text: str) -> None:
         raise
 
 
-_file_lock = threading.RLock()
+class DataLock:
+    """One lock for everything in data/, across threads AND across programs: run.bat and run_agent.bat can run together,
+    and without it one would overwrite what the other just saved. Hold it from loading a file until it is saved.
+    Windows and Linux release it by themselves if a program crashes."""
+
+    def __init__(self, path: Path):
+        self.path, self._thread, self._depth, self._fd = Path(path), threading.RLock(), 0, None
+
+    def __enter__(self):
+        self._thread.acquire()
+        try:
+            if self._depth == 0:
+                self._fd = self._acquire()
+            self._depth += 1
+        except BaseException:
+            self._thread.release()
+            raise
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            self._depth -= 1
+            if self._depth == 0:
+                fd, self._fd = self._fd, None
+                self._unlock(fd)
+        finally:
+            self._thread.release()
+
+    def _acquire(self, timeout: float = 30.0) -> int:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT)
+        end = time.monotonic() + timeout
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fd
+            except OSError:
+                if time.monotonic() > end:
+                    os.close(fd)
+                    raise TimeoutError("Another agent program is holding the data files. Close it and try again.")
+                time.sleep(0.01)
+
+    @staticmethod
+    def _unlock(fd: int) -> None:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        finally:
+            os.close(fd)  # on Linux closing releases the lock
+
+
+data_lock = DataLock(Path(__file__).resolve().parent.parent / "data" / ".lock")
 _warnings: list[str] = []
 
 
@@ -71,7 +130,7 @@ def read_json(path: Path, default):
     """Load a data file. A damaged file is never treated as empty: it is set aside as <name>.corrupt-<time>, the backup
     is restored, and the user is told (see pop_warnings)."""
     path = Path(path)
-    with _file_lock:
+    with data_lock:
         if not path.exists():
             return copy.deepcopy(default)
         data = _parse(path, type(default))
@@ -96,14 +155,14 @@ def write_json(path: Path, data, indent: int | None = 2) -> None:
     """Save a data file and an identical backup next to it. Same content on purpose: something the user deleted must not
     live on in an older backup."""
     text = json.dumps(data, ensure_ascii=False, indent=indent)
-    with _file_lock:
+    with data_lock:
         atomic_write(Path(path), text)
         atomic_write(backup_path(Path(path)), text)
 
 
 def pop_warnings() -> list[str]:
     """Messages about damaged files that the user has not seen yet."""
-    with _file_lock:
+    with data_lock:
         out, _warnings[:] = list(_warnings), []
     return out
 

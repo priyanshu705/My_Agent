@@ -1,18 +1,39 @@
 """Notes, to-dos, reminders, long-term facts and short summaries of past chats, saved in data/memory.json on the PC."""
 
+import os
 import re
-import threading
 from datetime import datetime, timedelta
 from pathlib import Path
-from .util import local_now, read_json, write_json
+from .util import data_lock, local_now, read_json, write_json
 
 DATA_FILE = Path(__file__).resolve().parent.parent / "data" / "memory.json"
-_lock = threading.Lock()
+_lock = data_lock  # shared with other agent programs on this PC
 
 
 def _load() -> dict:
     empty = {"notes": [], "todos": [], "reminders": [], "facts": [], "summaries": []}
-    return {**empty, **read_json(DATA_FILE, empty)}
+    return _number({**empty, **read_json(DATA_FILE, empty)})
+
+
+def _number(db: dict) -> dict:
+    """Give every note, to-do and reminder a number that never changes and is never used again, so "delete number 3" always
+    means the item the user was shown, also after a search or another delete."""
+    seq = db.setdefault("seq", {})
+    for kind in ("notes", "todos", "reminders"):
+        top = max([seq.get(kind, 0), *(x.get("id", 0) for x in db[kind])])
+        for x in db[kind]:
+            if not x.get("id"):
+                top += 1
+                x["id"] = top
+        seq[kind] = top
+    return db
+
+
+def _find(items: list, number) -> dict | None:
+    try:
+        return next((x for x in items if x["id"] == int(number)), None)
+    except (TypeError, ValueError):
+        return None
 
 
 def _save(db: dict) -> None:
@@ -28,8 +49,19 @@ def _words(text: str) -> set[str]:
     return {w for w in re.findall(r"[\w\u0900-\u097f]{3,}", (text or "").lower())}
 
 
+_FILLER = {"user", "the", "a", "an", "i", "my", "me", "is", "am", "are", "mera", "meri", "mere", "mujhe", "hai", "ka", "ki", "ke", "ko"}
+
+
 def _same(a: str, b: str) -> bool:
-    """True when two facts say nearly the same thing ("likes basmati rice" vs "Om likes basmati rice")."""
+    """True only when two facts say the same thing, apart from filler and the user's own name ("likes basmati rice" and
+    "Om likes basmati rice"). Any other difference, such as another person, number or "not", makes it a different fact."""
+    skip = _FILLER | set(os.getenv("USER_NAME", "Om").lower().split())
+    wa, wb = ({w for w in re.findall(r"[\w\u0900-\u097f]+", x.lower()) if w not in skip} for x in (a, b))
+    return wa == wb if wa and wb else a.strip().lower() == b.strip().lower()
+
+
+def _similar(a: str, b: str) -> bool:
+    """Facts that may be about the same thing: used only to mention the older one, never to delete it."""
     wa, wb = _words(a), _words(b)
     if not wa or not wb:
         return a.strip().lower() == b.strip().lower()
@@ -60,7 +92,7 @@ def list_notes(search: str = "") -> str:
     notes = [n for n in _load()["notes"] if search.lower() in n["text"].lower()]
     if not notes:
         return "No notes found."
-    return "\n".join(f"{i+1}. {n['text']} ({n['at']})" for i, n in enumerate(notes[-20:]))
+    return "\n".join(f"{n['id']}. {n['text']} ({n['at']})" for n in notes[-20:])
 
 
 # ---------------- To-dos ----------------
@@ -83,22 +115,23 @@ def list_todos() -> str:
     todos = _load()["todos"]
     if not todos:
         return "The to-do list is empty."
-    return "\n".join(f"{i+1}. [{'x' if t['done'] else ' '}] {t['task']}" for i, t in enumerate(todos))
+    return "\n".join(f"{t['id']}. [{'x' if t['done'] else ' '}] {t['task']}" for t in todos)
 
 
 def complete_todo(number: int) -> str:
     """Mark a to-do as done by its number from list_todos.
 
     Args:
-        number: 1-based number of the task.
+        number: The number shown by list_todos.
     """
     with _lock:
         db = _load()
-        if not 1 <= number <= len(db["todos"]):
+        todo = _find(db["todos"], number)
+        if not todo:
             return "There is no task with that number."
-        db["todos"][number - 1]["done"] = True
+        todo["done"] = True
         _save(db)
-        return f"Done mark kiya: {db['todos'][number - 1]['task']}"
+        return f"Done mark kiya: {todo['task']}"
 
 
 # ---------------- Reminders ----------------
@@ -128,11 +161,11 @@ def add_reminder(text: str, minutes_from_now: int = 0, at_time: str = "") -> str
 
 
 def list_reminders() -> str:
-    """List upcoming reminders."""
+    """List upcoming reminders with their numbers."""
     rem = [r for r in _load()["reminders"] if not r["fired"]]
     if not rem:
         return "No upcoming reminders."
-    return "\n".join(f"- {r['text']} at {r['due']}" for r in sorted(rem, key=lambda r: r["due"]))
+    return "\n".join(f"{r['id']}. {r['text']} at {r['due']}" for r in sorted(rem, key=lambda r: r["due"]))
 
 
 def pop_due_reminders() -> list[str]:
@@ -154,7 +187,8 @@ def pop_due_reminders() -> list[str]:
 
 def remember_fact(fact: str) -> str:
     """Remember a permanent fact about the user (preferences, people, details) for future chats.
-    If an older fact says the same thing, it is replaced instead of saved twice.
+    An older fact with the same words is replaced. A similar one is kept and mentioned: if the new fact replaces it,
+    call forget_fact with its number.
 
     Args:
         fact: The fact to remember.
@@ -169,7 +203,21 @@ def remember_fact(fact: str) -> str:
         db["facts"] = [f for f in facts if f not in old] + [fact]
         db["facts"] = db["facts"][-MAX_FACTS:]
         _save(db)
+        like = [f for f in db["facts"][:-1] if _similar(f, fact)]
+        if like:
+            nums = _number_facts(db["facts"])
+            return "Yaad rakh liya. A similar fact is still saved: " + "; ".join(f"{nums[f]}. {f}" for f in like[-3:]) + ". Forget it if it is out of date."
     return "Yaad rakh liya." if not old else "Updated what I remembered."
+
+
+_shown_facts: dict[int, str] = {}
+
+
+def _number_facts(facts: list[str]) -> dict[str, int]:
+    """Number the facts and remember what each number meant, so forgetting "2 and 3" one after the other removes the right ones."""
+    _shown_facts.clear()
+    _shown_facts.update(enumerate(facts, 1))
+    return {f: n for n, f in _shown_facts.items()}
 
 
 def list_facts(search: str = "") -> str:
@@ -179,7 +227,7 @@ def list_facts(search: str = "") -> str:
         search: Optional word to filter facts.
     """
     facts = get_facts()
-    rows = [(i + 1, f) for i, f in enumerate(facts) if search.lower() in f.lower()]
+    rows = [(n, f) for f, n in _number_facts(facts).items() if search.lower() in f.lower()]
     if not rows:
         return "I have not saved any matching facts."
     return "\n".join(f"{n}. {f}" for n, f in rows[-40:])
@@ -196,16 +244,17 @@ def forget_fact(what: str) -> str:
         db = _load()
         facts = db.get("facts", [])
         if what.isdigit():
-            i = int(what) - 1
-            if not 0 <= i < len(facts):
-                return "There is no fact with that number."
-            gone = [facts[i]]
+            if not _shown_facts:
+                _number_facts(facts)
+            gone = [f for f in facts if f == _shown_facts.get(int(what))]
+            if not gone:
+                return "There is no fact with that number. Use list_facts to see the numbers."
         else:
             ww = _words(what)
             gone = [f for f in facts if what.lower() in f.lower() or (ww and ww <= _words(f))]
             if len(gone) > 1:
-                return "Several facts match, so I forgot nothing. Say which number: " + "; ".join(
-                    f"{facts.index(f) + 1}. {f}" for f in gone[:6])
+                nums = _number_facts(facts)
+                return "Several facts match, so I forgot nothing. Say which number: " + "; ".join(f"{nums[f]}. {f}" for f in gone[:6])
             if not gone:
                 return "No remembered fact matches that."
         db["facts"] = [f for f in facts if f not in gone]
@@ -237,18 +286,17 @@ def relevant_facts(query: str = "", limit: int = 25) -> list[str]:
 # ---------------- Edit notes / to-dos / reminders ----------------
 
 def delete_note(number: int) -> str:
-    """Delete a saved note by its number from list_notes (numbers count the newest 20 notes shown).
+    """Delete a saved note by its number from list_notes. The number of a note never changes.
 
     Args:
-        number: 1-based number shown by list_notes.
+        number: The number shown by list_notes.
     """
     with _lock:
         db = _load()
-        notes = db["notes"]
-        shown = list(range(len(notes)))[-20:]
-        if not 1 <= int(number) <= len(shown):
+        gone = _find(db["notes"], number)
+        if not gone:
             return "There is no note with that number."
-        gone = notes.pop(shown[int(number) - 1])
+        db["notes"].remove(gone)
         _save(db)
     return f"Deleted the note: {gone['text'][:80]}"
 
@@ -257,7 +305,7 @@ def delete_todo(number: int = 0, clear_done: bool = False) -> str:
     """Remove a to-do by its number from list_todos, or remove every finished to-do with clear_done=True.
 
     Args:
-        number: 1-based number from list_todos.
+        number: The number shown by list_todos.
         clear_done: True to remove all to-dos marked done.
     """
     with _lock:
@@ -267,9 +315,10 @@ def delete_todo(number: int = 0, clear_done: bool = False) -> str:
             db["todos"] = [t for t in db["todos"] if not t["done"]]
             _save(db)
             return f"Removed {before - len(db['todos'])} finished to-dos."
-        if not 1 <= int(number) <= len(db["todos"]):
+        gone = _find(db["todos"], number)
+        if not gone:
             return "There is no task with that number."
-        gone = db["todos"].pop(int(number) - 1)
+        db["todos"].remove(gone)
         _save(db)
     return f"Removed from the to-do list: {gone['task']}"
 
@@ -279,8 +328,7 @@ def _match_reminder(rems: list, what: str):
     live = [r for r in rems if not r["fired"]]
     live.sort(key=lambda r: r["due"])
     if what.isdigit():
-        i = int(what) - 1
-        return [live[i]] if 0 <= i < len(live) else []
+        return [r for r in live if r["id"] == int(what)]
     return [r for r in live if what.lower() in r["text"].lower()]
 
 

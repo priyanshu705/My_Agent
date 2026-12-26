@@ -26,7 +26,7 @@ from .windows_mcp import WINDOWS_MCP_NEEDS_CONFIRMATION, WINDOWS_MCP_TOOLS, conf
 from . import llm_router
 from .approval import ask_text, yes_no
 from .contacts_tools import CONTACT_TOOLS
-from .web_tools import WEB_TOOLS
+from .web_tools import WEB_TOOLS, is_known_site
 from .whatsapp_tools import WHATSAPP_NEEDS_CONFIRMATION, WHATSAPP_TOOLS, prepare_recipient
 
 
@@ -63,6 +63,20 @@ GROUP_WORDS = {
 ALL_TOOLS = CORE_TOOLS + [f for g in TOOL_GROUPS.values() for f in g]
 NEEDS_CONFIRMATION = PC_NEEDS_CONFIRMATION | GOOGLE_NEEDS_CONFIRMATION | WHATSAPP_NEEDS_CONFIRMATION | BROWSER_NEEDS_CONFIRMATION | WINDOWS_MCP_NEEDS_CONFIRMATION
 TOOL_MAP = {f.__name__: f for f in ALL_TOOLS}
+# Tools whose results were written by other people (mail, chats, web pages, copied text). Hidden instructions in them could
+# try to send private data away, so once one has run, opening an unknown website asks first.
+READS_OUTSIDE_TEXT = {"gmail_list_unread", "gmail_search", "gmail_read", "find_email_address", "calendar_list_events", "daily_briefing",
+                      "read_clipboard", "whatsapp_unread", "whatsapp_read_chat", "ask_gemini_pro", "windows_snapshot",
+                      *(f.__name__ for f in BROWSER_TOOLS + BROWSER_AGENT_TOOLS)}
+OPENS_URL = {"open_website": "site", "browser_open": "url", "browser_login_window": "site"}
+
+
+def needs_confirmation(name: str, args: dict, read_outside_text: bool = False) -> bool:
+    if name in NEEDS_CONFIRMATION:
+        return True
+    if name == "calendar_add_event":  # guests get an email from the user's account
+        return bool(str(args.get("attendees") or "").strip())
+    return read_outside_text and name in OPENS_URL and not is_known_site(str(args.get(OPENS_URL[name]) or ""))
 _GROUP_OF = {f.__name__: g for g, fs in TOOL_GROUPS.items() for f in fs}
 
 
@@ -117,7 +131,7 @@ How to work:
   (first person), short and natural. For a file, call search_files first to get the path. For "send at 12 tonight" use whatsapp_schedule.
   If the user gives someone's number, call save_contact.
 - If the user shares a lasting fact (preferences, people, details), save it with remember_fact. If a fact changes, save the
-  new one (old duplicates are replaced). "Bhool jao" / forget: use list_facts then forget_fact.
+  new one and forget the old one: remember_fact tells you when a similar fact is still saved. "Bhool jao" / forget: use list_facts then forget_fact.
 - Notes, to-dos and reminders can also be deleted, cleared, cancelled or snoozed with their tools.
 - Weather: get_weather. "Aaj ka briefing" / "good morning": daily_briefing. "Isko summarise/translate karo" about copied
   text: read_clipboard, then answer; offer copy_to_clipboard for the result.
@@ -246,6 +260,7 @@ class Agent:
         call = p["remaining"].pop(0)
         if approved:
             result = self._execute(call)
+            s["outside"] = s.get("outside") or call.name in READS_OUTSIDE_TEXT
             p["actions"].append({"tool": call.name, "args": dict(call.args or {}), "result": result})
             _emit(emit, {"type": "action", "tool": call.name, "result": result[:200]})
         else:
@@ -396,9 +411,7 @@ class Agent:
                     p["responses"].append(types.Part.from_function_response(name=call.name, response={"result": problem}))
                     continue
                 call = p["remaining"][0] = types.FunctionCall(id=getattr(call, "id", None), name=call.name, args=fixed)
-            if call.name in NEEDS_CONFIRMATION:
-                p["id"] = secrets.token_urlsafe(16)
-                s["pending"] = p
+            if needs_confirmation(call.name, dict(call.args or {}), s.get("outside", False)):
                 args = dict(call.args or {})
                 shown = dict(args)
                 if who:
@@ -409,10 +422,19 @@ class Agent:
                 if call.name in WINDOWS_MCP_NEEDS_CONFIRMATION:
                     shown.update(wm_context(args))
                     args = shown
-                p["ask"] = {
-                    "reply": ask_text(describe(call.name, args)),
-                    "confirm": {"id": p["id"], "tool": call.name, "args": shown},
-                }
+                try:  # build the whole question before anything waits for an answer, or bad arguments would block the chat
+                    if call.name in TOOL_MAP:
+                        inspect.signature(TOOL_MAP[call.name]).bind(**dict(call.args or {}))
+                    question = ask_text(describe(call.name, args))
+                except (TypeError, ValueError):
+                    result = "Error: the tool was called with invalid arguments."
+                    p["remaining"].pop(0)
+                    p["actions"].append({"tool": call.name, "args": dict(call.args or {}), "result": result})
+                    p["responses"].append(types.Part.from_function_response(name=call.name, response={"result": result}))
+                    continue
+                p["id"] = secrets.token_urlsafe(16)
+                p["ask"] = {"reply": question, "confirm": {"id": p["id"], "tool": call.name, "args": shown}}
+                s["pending"] = p
                 return {**p["ask"], "actions": p["actions"]}
             p["remaining"].pop(0)
             if call.name == "use_tools":
@@ -422,6 +444,7 @@ class Agent:
             elif call.name in _GROUP_OF:
                 s["groups"].add(_GROUP_OF[call.name])  # keep an area loaded once it is in use
             result = self._execute(call)
+            s["outside"] = s.get("outside") or call.name in READS_OUTSIDE_TEXT
             p["actions"].append({"tool": call.name, "args": dict(call.args or {}), "result": result})
             _emit(emit, {"type": "action", "tool": call.name, "result": result[:200]})
             p["responses"].append(types.Part.from_function_response(name=call.name, response={"result": result}))
@@ -561,6 +584,10 @@ def describe(name: str, args: dict) -> str:
         "type_text": f"type this text: \"{str(args.get('text', ''))[:80]}\"",
         "press_keys": f"press {args.get('keys')}",
         "gmail_send": f"send an email to {args.get('to')} with subject \"{args.get('subject')}\"",
+        "calendar_add_event": f"add \"{args.get('title')}\" at {args.get('start')} and email an invitation to {args.get('attendees')}",
+        "open_website": f"open the website {str(args.get('site'))[:200]}",
+        "browser_open": f"open the website {str(args.get('url'))[:200]}",
+        "browser_login_window": f"open the website {str(args.get('site'))[:200]}",
         "calendar_update_event": "change a calendar event" + (f" to {args.get('new_start')}" if args.get("new_start") else ""),
         "calendar_delete_event": "cancel a calendar event",
         "whatsapp_send": f"send a WhatsApp message to {args.get('to')}: \"{str(args.get('message', ''))[:120]}\"",

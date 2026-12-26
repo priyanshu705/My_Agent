@@ -22,12 +22,13 @@ from pydantic import BaseModel, Field
 from . import memory_tools as mem
 from .pages import LOGIN_HTML
 
-from .util import atomic_write, local_now, read_json, write_json
+from .util import atomic_write, data_lock, local_now, read_json, write_json
 
 ROOT = Path(__file__).resolve().parent.parent
 HISTORY_FILE = ROOT / "data" / "chat_history.json"
 router = APIRouter()
-_lock = threading.Lock()
+_lock = data_lock
+_token_lock = threading.Lock()
 
 MAX_SESSIONS = 50
 MAX_MESSAGES = 300
@@ -490,7 +491,7 @@ def _save_tokens() -> None:
 def _valid_token(tok: str) -> bool:
     if not tok:
         return False
-    with _lock:
+    with _token_lock:
         for k, exp in _load_tokens().items():
             if hmac.compare_digest(k, tok) and exp > time.time():
                 return True
@@ -572,7 +573,7 @@ def login(body: LoginIn, request: Request):
     if pin and len(pin) >= MIN_PIN_LEN and hmac.compare_digest(body.pin.strip().encode(), pin.encode()):
         _fails.pop(ip, None)
         tok = secrets.token_urlsafe(32)
-        with _lock:
+        with _token_lock:
             _load_tokens()[tok] = time.time() + TOKEN_DAYS * 86400
             _save_tokens()
         resp = JSONResponse({"ok": True, "token": tok})
@@ -590,7 +591,7 @@ def login(body: LoginIn, request: Request):
 @router.post("/api/logout")
 def logout(request: Request):
     tok = _bearer(request)
-    with _lock:
+    with _token_lock:
         _load_tokens().pop(tok, None)
         _save_tokens()
     resp = JSONResponse({"ok": True})

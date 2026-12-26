@@ -5,16 +5,15 @@ The profile is kept in data/profile.json on the PC and never holds passwords, ca
 """
 
 import re
-import threading
 from pathlib import Path
 
 import httpx
 
-from .util import local_now, read_json, write_json
+from .util import data_lock, local_now, read_json, write_json
 
 ROOT = Path(__file__).resolve().parent.parent
 PROFILE_FILE = ROOT / "data" / "profile.json"
-_lock = threading.Lock()
+_lock = data_lock
 
 # WMO weather codes -> words (https://open-meteo.com/en/docs)
 WMO = {0: "clear sky", 1: "mostly clear", 2: "partly cloudy", 3: "cloudy", 45: "fog", 48: "fog", 51: "light drizzle",

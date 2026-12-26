@@ -1,18 +1,17 @@
-# Real setup: Vercel UI + your PC agent
+# Real setup: your PC agent on your phone
 
-The agent (and all PC control) runs on **your Windows PC**. The Vercel page is only the screen.
-A free Cloudflare tunnel connects the two, and a PIN protects it.
+The agent (and all PC control) runs on **your Windows PC**. It also serves the web page.
+A free Cloudflare tunnel makes that page reachable from your phone, and a PIN protects it.
 
 ## One-time
 1. Run `run.bat` once so everything installs, then close it.
 2. In `.env` set a PIN of at least 6 characters: `ACCESS_PIN=meraPin2026` (and your `GEMINI_API_KEY`).
 3. Double-click `run_online.bat`. The first time it downloads `cloudflared` (~30 MB).
-4. It prints a link like `https://my-agent-ui-three.vercel.app/#connect=https://xxxx.trycloudflare.com`
+4. It prints a link like `https://xxxx.trycloudflare.com`
    (also saved in `data\phone_link.txt`). Open that link on your phone or any browser, enter the PIN.
-   On Vercel the mic works too, because it is HTTPS.
+   The mic works too, because the link is HTTPS.
 
-The tunnel link changes every start. For a fixed link use a named Cloudflare tunnel (needs a domain) and
-put the same address in the Connect box.
+The tunnel link changes every start. For a fixed link use a named Cloudflare tunnel (needs a domain).
 
 ## Autostart
 `install_autostart.bat` starts the agent hidden when you log in to Windows. Run `remove_autostart.bat` to stop.

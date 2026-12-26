@@ -18,9 +18,9 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from .contacts_tools import find_matches
+from .contacts_tools import _norm_phone, find_matches
 
-from .util import local_now, read_json, write_json
+from .util import data_lock, local_now, read_json, write_json
 
 ROOT = Path(__file__).resolve().parent.parent
 PROFILE_DIR = ROOT / "data" / "wa_profile"
@@ -50,7 +50,7 @@ SEL = {
 _pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="whatsapp")  # Playwright must stay on one thread
 _state = {"pw": None, "ctx": None, "page": None}
 _sent_times: deque = deque()
-_lock = threading.Lock()
+_lock = data_lock
 
 
 # ---------------- browser plumbing (runs on the worker thread) ----------------
@@ -335,10 +335,11 @@ def _target(to: str) -> dict:
     if to.startswith(CHAT):
         return {"name": recipient_name(to), "label": recipient_name(to), "exact": True}
     digits = re.sub(r"\D", "", to)
-    if len(digits) >= 10 and len(digits) >= len(re.sub(r"\s", "", to)) - 2:
-        if len(digits) == 10:
-            digits = "91" + digits
-        return {"phone": digits, "label": f"+{digits}"}
+    if len(digits) >= 8 and len(digits) >= len(re.sub(r"\s", "", to)) - 2:
+        phone = _norm_phone(to)
+        if not phone:
+            raise LookupError(f"{to} needs its country code. Ask the user for the full number, for example +1 415 555 0123.")
+        return {"phone": phone, "label": f"+{phone}"}
     found = [m for m in find_matches(to) if m["phone"]]
     found = [m for m in found if m["name"].strip().lower() == to.strip().lower()] or found
     people = {m["phone"]: m["name"] for m in reversed(found)}

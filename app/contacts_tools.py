@@ -1,22 +1,28 @@
 """Contacts: your own saved list (data/contacts.json) + Google Contacts."""
 
 import re
-import threading
 from pathlib import Path
-from .util import read_json, write_json
+from .util import data_lock, read_json, write_json
 
 CONTACTS_FILE = Path(__file__).resolve().parent.parent / "data" / "contacts.json"
-_lock = threading.Lock()
+_lock = data_lock
 _people_warm = False
 
 
 def _norm_phone(phone: str) -> str:
-    digits = re.sub(r"\D", "", phone)
-    if len(digits) == 11 and digits.startswith("0"):
-        digits = digits[1:]
+    """Digits with the country code, or "" when the number is not usable. A number written with + or 00 already has its
+    country code. Without one it is taken as Indian only when it looks like an Indian mobile (10 digits, starting 6-9)."""
+    text = str(phone).strip()
+    digits = re.sub(r"\D", "", text)
+    if text.lstrip("( ").startswith("+") or digits.startswith("00"):
+        digits = digits.removeprefix("00")
+        if digits.startswith("910") and len(digits) == 13:  # +91 (0) 98765 43210
+            digits = "91" + digits[3:]
+        return digits if 8 <= len(digits) <= 15 and digits[0] != "0" else ""
+    digits = digits.lstrip("0")
     if len(digits) == 10:
-        digits = "91" + digits
-    return digits
+        return "91" + digits if digits[0] in "6789" else ""
+    return digits if 11 <= len(digits) <= 15 else ""
 
 
 def _load() -> dict:
@@ -44,7 +50,7 @@ def _google_search(name: str) -> list[dict]:
         p = r.get("person", {})
         nm = (p.get("names") or [{}])[0].get("displayName", "")
         for ph in p.get("phoneNumbers", []):
-            out.append({"name": nm, "phone": _norm_phone(ph.get("value", "")), "source": "Google Contacts"})
+            out.append({"name": nm, "phone": _norm_phone(ph.get("canonicalForm") or ph.get("value", "")), "source": "Google Contacts"})
     return out
 
 
@@ -72,11 +78,11 @@ def save_contact(name: str, phone: str) -> str:
 
     Args:
         name: Contact name, e.g. 'Jyotish'.
-        phone: Phone number (10 digits or with country code).
+        phone: Phone number exactly as the user gave it. Keep the + and country code when there is one.
     """
     num = _norm_phone(phone)
-    if len(num) < 11:
-        return "That phone number does not look valid. Use 10 digits or include the country code."
+    if not num:
+        return "That phone number does not look valid. Use a 10-digit Indian mobile number, or + and the country code (for example +65 8123 4567)."
     with _lock:
         data = _load()
         data[name.strip()] = num
