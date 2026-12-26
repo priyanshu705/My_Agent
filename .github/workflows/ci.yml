@@ -50,7 +50,9 @@ jobs:
           curl -fs localhost:8000/api/export | grep -q "windows works"
           curl -fs localhost:8000/api/health | grep -q '"ok":true'
           test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' localhost:8000/api/sessions)" = 403
+          for i in $(seq 1 40); do ls data/backups/*.json 2>/dev/null && break; sleep 1; done  # the background round makes the copy
           ls data/backups/*.json
+          python -c "import logging; logging.basicConfig(); from app.reminders import notify; assert notify('CI test')"
 
   web:
     runs-on: ubuntu-latest
