@@ -85,3 +85,6 @@ ag2 = A.Agent(); check("no Gemini key needed when router is set", ag2.client is 
 SCRIPT[:] = [{"text": "router only works"}]
 r = ag2.chat("s5", "hi"); check("router-only chat", r["reply"] == "router only works", r["reply"])
 print("RESULT:", "ALL PASS" if all(ok) else f"{ok.count(False)} FAILED")
+
+sys.stdout.flush()
+os._exit(0 if all(ok) else 1)  # so CI sees a failure

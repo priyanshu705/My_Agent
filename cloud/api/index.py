@@ -68,7 +68,7 @@ class BodyLimit:
         await self.app(scope, replay, send)
 
 
-app = FastAPI(title="My_Agent cloud")
+app = FastAPI(title="My_Agent cloud", docs_url=None, redoc_url=None, openapi_url=None)  # no public map of the API
 app.add_middleware(BodyLimit, limits={"/api/import": 4_000_000}, default=64_000)  # added first = runs after the sign-in check
 _http = httpx.Client(timeout=25)
 import logging

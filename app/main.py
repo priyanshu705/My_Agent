@@ -35,7 +35,7 @@ async def lifespan(_app):
     yield
 
 
-app = FastAPI(title="My_Agent", lifespan=lifespan)
+app = FastAPI(title="My_Agent", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 MAX_BODY, MAX_IMPORT = 64_000, 5_000_000
 SESSION_ID = r"^[A-Za-z0-9_-]{1,64}$"
 app.add_middleware(BodyLimit, limits={"/api/import": MAX_IMPORT}, default=MAX_BODY)  # added first = runs after the sign-in check

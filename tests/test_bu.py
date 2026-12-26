@@ -86,3 +86,6 @@ check("P amazon.in allowed", ba.check_url("https://www.amazon.in/dp/x") is None)
 check("P evil blocked", ba.check_url("https://amazon.in.evil.com/") is not None)
 check("P file:// blocked", ba.check_url("file:///etc/passwd") is not None)
 print("RESULT:", "ALL PASS" if all(ok) else f"{ok.count(False)} FAILED")
+
+sys.stdout.flush()
+os._exit(0 if all(ok) else 1)  # so CI sees a failure

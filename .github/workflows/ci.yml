@@ -17,7 +17,7 @@ jobs:
       - run: pip install -r requirements-dev.txt -c constraints.txt
       - run: ruff check app tests --select E9,F63,F7,F82
       - run: python -m compileall -q app cloud/api
-      - run: pytest -q --cov=app --cov=cloud/api --cov-report=term --cov-fail-under=62
+      - run: pytest -q --cov=app --cov=cloud/api --cov-report=term --cov-fail-under=65
       - run: python tests/test_agent_router.py
 
   windows:
@@ -55,6 +55,21 @@ jobs:
       - run: npm run build
       - run: npm run build:local
 
+  optional-features:
+    # The safety rules of the browser agent (against a fake shop) and of desktop control (against a fake server)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt -r requirements-extra.txt -r requirements-dev.txt -c constraints-extra.txt
+      - run: python -m playwright install --with-deps chromium
+      - run: python tests/test_wmcp.py
+      - run: python tests/test_bu.py
+      - run: pytest -q
+
   python-oldest:
     # README promises Python 3.10
     runs-on: ubuntu-latest
@@ -70,6 +85,10 @@ jobs:
   screens:
     # Every button, layout and accessibility rule in a real browser, against a fake and against the real server
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        tests: ["interact a11y real-backend", "responsive"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -88,7 +107,7 @@ jobs:
           (cd out && python -m http.server 3112 --bind 127.0.0.1 >/dev/null 2>&1) &
           (cd .. && DEMO_MODE=1 ACCESS_PIN=123456 python -m uvicorn app.main:app --port 8000 >server.log 2>&1) &
           sleep 6
-          node e2e/interact.js && node e2e/a11y.js && node e2e/real-backend.js && node e2e/responsive.js
+          for t in ${{ matrix.tests }}; do node "e2e/$t.js"; done
 
   secrets:
     runs-on: ubuntu-latest

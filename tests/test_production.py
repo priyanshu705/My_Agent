@@ -17,6 +17,7 @@ os.environ.setdefault("DEMO_MODE", "1")
 from fastapi.testclient import TestClient  # noqa: E402
 from google.genai import types  # noqa: E402
 from test_cloud import cloud  # noqa: E402
+from test_security_p0 import page  # noqa: E402, F401
 from test_security_p2 import api, db, pc  # noqa: E402, F401
 
 from app import agent, daily_tools, dashboard, demo_agent, google_tools, main, memory_tools as mem, relay, speech_text  # noqa: E402
@@ -294,3 +295,145 @@ def test_every_package_has_an_exact_version():
     listed = {re.split(r"[>=<\[ ;]", x)[0].lower() for x in (ROOT / "requirements.txt").read_text().splitlines() if x}
     pinned = {x.split("==")[0].split("[")[0].lower() for x in (ROOT / "constraints.txt").read_text().splitlines()}
     assert listed <= pinned
+
+
+def test_pc_sign_in_tries_are_limited_together(pc):  # noqa: F811
+    def guess(i, ip):
+        return TestClient(main.app, client=(ip, 1), base_url="http://pc:8000").post("/api/login", json={"pin": f"bad{i}"}).status_code
+    with ThreadPoolExecutor(20) as ex:
+        same = list(ex.map(lambda i: guess(i, "192.168.1.9"), range(40)))
+    assert same.count(401) <= dashboard.LOGIN_PER_IP
+    many = [guess(i, f"10.0.0.{i}") for i in range(60)]
+    assert same.count(401) + many.count(401) <= dashboard.LOGIN_TOTAL and many[-1] == 429
+
+
+def test_no_public_map_of_the_api(pc):  # noqa: F811
+    for c in (pc, TestClient(cloud.app)):
+        for path in ("/docs", "/redoc", "/openapi.json"):
+            assert c.get(path, follow_redirects=False).status_code == 404
+
+
+# ---------- rules that nothing else would notice if they broke ----------
+def test_wrong_confirmation_id_runs_nothing_on_the_real_agent(monkeypatch):
+    ran, ag = [], bare_agent()
+    cid = waiting(ag, monkeypatch, ran)
+    for bad in ("", "wrong", cid[:-1]):
+        assert ag.confirm("s", True, bad).get("error") and ran == []
+    ag.confirm("s", True, cid)
+    assert ran == ["chrome"] and "nothing waiting" in ag.confirm("s", True, cid)["reply"].lower()
+
+
+def test_cloud_confirmation_needs_the_right_id_in_time(api, db, monkeypatch):  # noqa: F811
+    asked = []
+    monkeypatch.setattr(cloud, "pc_run", lambda *a, **k: asked.append(a) or {"status": "done", "reply": "ok", "job_id": 9})
+    db("POST", "agent_sessions", body={"id": "s"})
+    for cid, at in (("wrong", cloud.time.time()), ("", cloud.time.time()), ("right", cloud.time.time() - 1801)):
+        cloud.kv_set("pcpend:s", {"job": 1, "cid": "right", "at": at})
+        assert api.post("/api/confirm", json={"approved": True, "session_id": "s", "confirm_id": cid}).json().get("error") and asked == []
+    cloud.kv_set("pcpend:s", {"job": 1, "cid": "right", "at": cloud.time.time()})
+    body = {"approved": True, "session_id": "s", "confirm_id": "right"}
+    assert api.post("/api/confirm", json=body).json()["reply"] == "ok" and "nothing waiting" in api.post("/api/confirm", json=body).json()["reply"]
+    assert len(asked) == 1
+
+
+def test_cloud_without_a_proper_pin_is_closed(api, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("ACCESS_PIN", "123")
+    assert api.get("/api/sessions").status_code == 403 and api.post("/api/login", json={"pin": "123"}).status_code == 403
+
+
+def test_old_job_is_skipped_even_when_closing_it_fails(api, db, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(cloud, "expire_jobs", lambda cutoff: None)
+    db("POST", "agent_jobs", body={"kind": "chat", "status": "pending", "created_at": (cloud.now() - timedelta(minutes=9)).isoformat()})
+    clock = [cloud.time.time()]
+    monkeypatch.setattr(cloud.time, "time", lambda: clock[0])
+    monkeypatch.setattr(cloud.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + 10))
+    assert api.get("/api/pc/poll").json() == {"job": None}
+
+
+def test_whatsapp_sends_only_to_the_confirmed_chat(monkeypatch):
+    from app import whatsapp_tools as wa
+    monkeypatch.setattr(wa, "_find_chat", lambda page, name: "Rahul Sharma")
+    with pytest.raises(LookupError, match="nothing was sent"):
+        wa._open_chat_by_name(None, "Rahul", exact=True)
+
+
+def test_windows_app_buttons_and_fields_are_guarded(monkeypatch):
+    from app import windows_mcp as wm
+    calls = []
+    monkeypatch.setattr(wm, "_call", lambda tool, args: calls.append(tool) or "ok")
+    see = lambda: wm._last.update(elements={(1, 1): {"ctrl": "button", "name": "Pay now", "password": False}, (2, 2): {"ctrl": "edit", "name": "Password", "password": True},  # noqa: E731
+                                            (3, 3): {"ctrl": "button", "name": "File", "password": False}, (4, 4): {"ctrl": "edit", "name": "Search", "password": False}})
+    see()
+    assert "Refused" in wm.windows_click(1, 1) and "Refused" in wm.windows_type(2, 2, "x") and "Refused" in wm.windows_shortcut("alt+f4")
+    assert "Error" in wm.windows_click(9, 9) and calls == []
+    wm.windows_type(4, 4, "hi"); wm.windows_click(3, 3)
+    assert calls == ["Type", "Click"] and "Error" in wm.windows_click(3, 3)  # the screen changed: look again first
+
+
+FORM = """<input aria-label="Password" type="password"><input placeholder="Card number"><input name="otp" aria-label="Code"><input aria-label="City">
+<select aria-label="Size"><option>S</option><option>M</option></select><input type="file" aria-label="Resume"><a href="#x">jump</a>"""
+
+
+def test_browser_tools_never_fill_secrets_or_send_private_files(page, monkeypatch, tmp_path):  # noqa: F811
+    from app import browser_tools as bt, pc_tools
+    bt._run(lambda: page.set_content(FORM))
+    for n in (1, 2, 3):
+        assert "sensitive field" in bt.browser_type(n, "1234"), n
+    bt.browser_type(4, "Pune"); bt.browser_select(5, "M")
+    assert bt._run(lambda: page.evaluate("() => [...document.querySelectorAll('input,select')].map(e => e.value)")) == ["", "", "", "Pune", "M", ""]
+    for url in ("http://localhost:8000", "http://192.168.1.1", "file:///etc/passwd"):
+        assert any(w in bt.browser_open(url) for w in ("blocked", "Only http")), url
+    docs = tmp_path / "Docs"
+    docs.mkdir()
+    monkeypatch.setattr(pc_tools, "SEARCH_ROOTS", [docs])
+    monkeypatch.delenv("FILE_ROOTS", raising=False)
+    for f in (tmp_path / "private.pdf", docs / "My Passwords.pdf", docs / "resume.pdf"):
+        f.write_text("x")
+        assert ("private or outside" in bt.browser_upload_file(6, str(f))) is (f.name != "resume.pdf")
+    assert bt._run(lambda: page.evaluate("() => document.querySelector('[type=file]').files[0].name")) == "resume.pdf"
+    assert "Element not found" in bt.browser_click(99) and "Browser error" not in bt.browser_state()
+
+
+def test_whatsapp_hourly_limit(monkeypatch):
+    from app import whatsapp_tools as wa
+    monkeypatch.setattr(wa.time, "sleep", lambda s: None)
+    monkeypatch.setattr(wa, "_sent_times", type(wa._sent_times)())
+    for _ in range(wa.MAX_PER_HOUR):
+        wa._check_rate()
+        wa._sent_times.append(wa.time.time())
+    with pytest.raises(RuntimeError, match="Safety limit"):
+        wa._check_rate()
+    wa._sent_times[0] -= 3601
+    wa._check_rate()
+
+
+def test_restore_skips_old_reminders_and_keeps_current_facts(pc):  # noqa: F811
+    from app import backup
+    mem._save({**mem._load(), "facts": [f"fact {i}" for i in range(mem.MAX_FACTS - 1)]})
+    backup.restore(backup.Copy(app="my_agent", version=1, facts=["new a", "new b"], reminders=[{"text": "old", "due": "2020-01-01 09:00"}]))
+    assert mem.get_facts()[0] == "fact 0" and len(mem.get_facts()) == mem.MAX_FACTS and mem._load()["reminders"] == []
+
+
+def test_router_answers_are_read_strictly(monkeypatch):
+    from app import llm_router as lr
+    call = lambda args: {"choices": [{"message": {"tool_calls": [{"id": "1", "function": {"name": "set_volume", "arguments": args}}]}}]}  # noqa: E731
+    assert dict(lr.from_response(call('{"level": 5}')).function_calls[0].args) == {"level": 5}
+    for broken in ("{oops", "[1]"):  # must fail in the tool call, not run with empty arguments
+        assert "_malformed_arguments" in lr.from_response(call(broken)).function_calls[0].args
+    assert lr.from_response({"choices": []}) is None
+    monkeypatch.setenv("LLM_ROUTER_URL", "https://r/v1"); monkeypatch.setenv("LLM_ROUTER_KEY", "k")
+    seen = []
+
+    def post(url, **k):
+        seen.append(k["json"])
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+    monkeypatch.setattr(lr.httpx, "post", post)
+    monkeypatch.setattr(lr, "_down", {"until": 0.0})
+    hi = [types.Content(role="user", parts=[types.Part.from_text(text="hi")])]
+    answers = [httpx.Response(200, json={"choices": [{"message": {"content": "hello"}}]}), httpx.Response(500), httpx.Response(200, text="<html>"), httpx.ConnectError("x")]
+    assert lr.generate(hi, "sys", [mem.add_note]).text == "hello" and seen[0]["tools"][0]["function"]["parameters"]["required"] == ["text"]
+    assert [lr.generate(hi, "sys", []) for _ in range(3)] == [None] * 3 and len(seen) == 4
+    assert lr.generate(hi, "sys", []) is None and len(seen) == 4  # resting after a connection failure

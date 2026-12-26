@@ -13,4 +13,5 @@ def _empty_tts_cache():
     main = sys.modules.get("app.main")
     if main is not None:
         main._tts_cache.clear()
+        main.dashboard._tries._hits.clear()  # each test starts with all its sign-in tries
     yield

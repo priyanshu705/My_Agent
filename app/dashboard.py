@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 from . import memory_tools as mem
 from .pages import LOGIN_HTML
 
-from .util import atomic_write, data_lock, local_now, read_json, write_json
+from .util import RateLimiter, atomic_write, data_lock, local_now, read_json, write_json
 
 ROOT = Path(__file__).resolve().parent.parent
 HISTORY_FILE = ROOT / "data" / "chat_history.json"
@@ -452,6 +452,8 @@ TOKEN_DAYS = 30
 MIN_PIN_LEN = 6
 _fails: dict[str, tuple[int, float, int]] = {}  # ip -> (count, locked_until, strikes)
 _tokens: dict[str, float] | None = None
+LOGIN_WINDOW, LOGIN_PER_IP, LOGIN_TOTAL = 900, 10, 40  # tries in 15 minutes: from one address, and from everywhere together
+_tries = RateLimiter()  # counts before the PIN is looked at, so simultaneous guesses cannot slip past
 
 
 def lan_ip() -> str:
@@ -595,6 +597,8 @@ def login(body: LoginIn, request: Request):
     count, until, strikes = _fails.get(ip, (0, 0.0, 0))
     if until > time.time():
         raise HTTPException(429, f"Too many failed attempts. Try again in {int(until - time.time())} seconds.")
+    if not (_tries.allow(ip, LOGIN_PER_IP, LOGIN_WINDOW) and _tries.allow("*", LOGIN_TOTAL, LOGIN_WINDOW)):
+        raise HTTPException(429, "Too many sign-in attempts. Try again in 15 minutes.")
     pin = _pin()
     if pin and len(pin) >= MIN_PIN_LEN and hmac.compare_digest(body.pin.strip().encode(), pin.encode()):
         _fails.pop(ip, None)
