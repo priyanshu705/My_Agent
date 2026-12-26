@@ -89,6 +89,7 @@ def _check_sid(sid: str) -> str:
     return sid
 
 
+on_delete = None  # set by main.py: called with the id of a deleted chat
 pending_provider = None  # set by main.py: session id -> the question still waiting for confirm/cancel, or None
 
 
@@ -107,7 +108,23 @@ def delete_session(sid: str):
         db = _load()
         db["sessions"].pop(sid, None)
         _save(db)
+    if on_delete:
+        on_delete(sid)  # the running agent must not keep a deleted chat in its memory
     return {"ok": True}
+
+
+def recent_messages(sid: str, limit: int = 20) -> list[dict]:
+    """The last stored messages of a chat, so the agent still knows the conversation after a restart."""
+    s = _load()["sessions"].get(sid) or {}
+    return [{"role": m["role"], "text": m["text"]} for m in s.get("messages", [])[-limit:] if m.get("text")]
+
+
+def clear_messages(sid: str) -> None:
+    with _lock:
+        db = _load()
+        if sid in db["sessions"]:
+            db["sessions"][sid]["messages"] = []
+            _save(db)
 
 
 # ---------------------------------------------------------------- live activity
@@ -386,12 +403,12 @@ def dash_mail():
 
 
 class TextIn(BaseModel):
-    text: str
+    text: str = Field(max_length=5000)
 
 
 class ReminderIn(BaseModel):
-    text: str
-    minutes: int = 10
+    text: str = Field(min_length=1, max_length=1000)
+    minutes: int = Field(default=10, ge=1, le=60 * 24 * 366)
 
 
 @router.post("/api/todos")
@@ -403,11 +420,10 @@ def todo_add(body: TextIn):
 
 
 @router.post("/api/todos/{i}/toggle")
-def todo_toggle(i: int):
+def todo_toggle(i: int, expect: str = ""):
     with mem._lock:
         db = mem._load()
-        if not 0 <= i < len(db["todos"]):
-            raise HTTPException(404, "no such todo")
+        _check(db["todos"], i, expect, "task")
         db["todos"][i]["done"] = not db["todos"][i]["done"]
         mem._save(db)
     return {"ok": True}
@@ -570,7 +586,7 @@ def ping():
 
 
 class LoginIn(BaseModel):
-    pin: str
+    pin: str = Field(max_length=200)
 
 
 @router.post("/api/login")

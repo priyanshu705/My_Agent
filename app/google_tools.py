@@ -5,7 +5,9 @@ project folder and run setup_google.bat. A token.json is saved after you log in.
 """
 
 import base64
+import html
 import re
+import threading
 from datetime import datetime, timedelta
 from email.mime.text import MIMEText
 from pathlib import Path
@@ -23,7 +25,7 @@ SCOPES = [
 SETUP_MSG = ("Google is not connected yet. Follow the 'Phase 2: Gmail + Calendar setup' steps in the README "
              "aur setup_google.bat chalao.")
 
-_services = {}
+_local = threading.local()  # Google's client is not thread-safe: the dashboard and a chat run at the same time
 
 
 def tz() -> ZoneInfo:
@@ -66,13 +68,14 @@ def is_connected() -> bool:
 
 
 def _service(name: str, version: str):
-    if name not in _services:
+    services = _local.__dict__.setdefault("services", {})
+    if name not in services:
         creds = get_credentials()
         if not creds:
             raise ConnectionError(SETUP_MSG)
         from googleapiclient.discovery import build
-        _services[name] = build(name, version, credentials=creds, cache_discovery=False)
-    return _services[name]
+        services[name] = build(name, version, credentials=creds, cache_discovery=False)
+    return services[name]
 
 
 def _gmail():
@@ -144,17 +147,26 @@ def gmail_search(query: str, max_results: int = 5) -> str:
     return _summaries(query, max_results)
 
 
-def _body_text(payload) -> str:
-    if payload.get("mimeType") == "text/plain" and payload.get("body", {}).get("data"):
-        return base64.urlsafe_b64decode(payload["body"]["data"]).decode("utf-8", "ignore")
-    for part in payload.get("parts", []) or []:
-        text = _body_text(part)
-        if text:
-            return text
-    if payload.get("mimeType") == "text/html" and payload.get("body", {}).get("data"):
-        html = base64.urlsafe_b64decode(payload["body"]["data"]).decode("utf-8", "ignore")
-        return re.sub(r"<[^>]+>", " ", html)
-    return ""
+def _html_text(page: str) -> str:
+    """Readable text of an HTML mail, without its styles, scripts and hidden head."""
+    page = re.sub(r"(?is)<(style|script|head|title)\b.*?</\1\s*>|<!--.*?-->", " ", page)
+    page = re.sub(r"(?i)<(br|/p|/div|/tr|/li|/h\d)\b[^>]*>", "\n", page)
+    text = html.unescape(re.sub(r"<[^>]+>", " ", page))
+    return re.sub(r"\s*\n\s*", "\n", re.sub(r"[ \t\xa0\u200b\u200c\u034f]+", " ", text)).strip()
+
+
+def _body_text(payload: dict) -> str:
+    """The mail's text: the plain version wherever it is, else the HTML version made readable."""
+    found = {"text/plain": "", "text/html": ""}
+
+    def walk(part: dict) -> None:
+        kind, data = (part.get("mimeType") or "").split(";")[0], (part.get("body") or {}).get("data")
+        if kind in found and data and not found[kind] and not part.get("filename"):
+            found[kind] = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", "ignore")
+        for p in part.get("parts") or []:
+            walk(p)
+    walk(payload)
+    return found["text/plain"].strip() or _html_text(found["text/html"])
 
 
 @_safe

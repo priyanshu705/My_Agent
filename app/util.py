@@ -49,6 +49,36 @@ def atomic_write(path: Path, text: str) -> None:
         raise
 
 
+class BodyLimit:
+    """Refuse request bodies that are too large by counting what really arrives. The Content-Length header alone can be
+    missing (chunked uploads) or wrong."""
+
+    def __init__(self, app, limits: dict[str, int], default: int):
+        self.app, self.limits, self.default = app, limits, default
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] in ("GET", "HEAD", "OPTIONS"):
+            return await self.app(scope, receive, send)
+        limit, body, more = self.limits.get(scope["path"], self.default), b"", True
+        while more:
+            msg = await receive()
+            if msg["type"] != "http.request":  # the client went away
+                return
+            body, more = body + msg.get("body", b""), msg.get("more_body", False)
+            if len(body) > limit:
+                await send({"type": "http.response.start", "status": 413, "headers": [(b"content-type", b"application/json")]})
+                return await send({"type": "http.response.body", "body": b'{"detail": "Request too large"}'})
+        sent = False
+
+        async def replay():
+            nonlocal sent
+            if sent:
+                return await receive()
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        await self.app(scope, replay, send)
+
+
 def setup_logging() -> None:
     """Also keep problems in data/agent.log (3 files of 1 MB at most): with autostart there is no window to see them in."""
     from logging.handlers import RotatingFileHandler

@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field  # noqa: E402
 from . import dashboard, setup_api, tts_edge, tts_gemini, tts_local, wakeword  # noqa: E402
 from . import backup, memory_tools, reminders  # noqa: E402
 from .pages import no_ui_html  # noqa: E402
-from .util import RateLimiter, pop_warnings, setup_logging  # noqa: E402
+from .util import BodyLimit, RateLimiter, pop_warnings, setup_logging  # noqa: E402
 from .whatsapp_tools import pop_notices, start_scheduler  # noqa: E402
 
 
@@ -38,6 +38,7 @@ async def lifespan(_app):
 app = FastAPI(title="My_Agent", lifespan=lifespan)
 MAX_BODY, MAX_IMPORT = 64_000, 5_000_000
 SESSION_ID = r"^[A-Za-z0-9_-]{1,64}$"
+app.add_middleware(BodyLimit, limits={"/api/import": MAX_IMPORT}, default=MAX_BODY)  # added first = runs after the sign-in check
 _limiter = RateLimiter()
 # path -> (max requests per minute for remote clients, for the PC itself)
 _LIMITS = {"/api/chat": (20, 60), "/api/chat/stream": (20, 60), "/api/confirm/stream": (30, 60), "/api/confirm": (30, 60), "/api/tts": (20, 60), "/api/reset": (20, 60)}
@@ -118,6 +119,7 @@ def agent():
                     except RuntimeError as e:
                         raise HTTPException(500, str(e))
                 dashboard.install_activity_hook(new)
+                new.history = dashboard.recent_messages
                 _agent = new
     return _agent
 
@@ -338,6 +340,7 @@ def confirm_stream(body: ConfirmIn):
 @app.post("/api/reset")
 def reset(body: ResetIn):
     agent().reset(body.session_id)
+    dashboard.clear_messages(body.session_id)  # or the old messages would come back as context after a restart
     return {"ok": True}
 
 
@@ -354,6 +357,15 @@ def _pending_ask(session_id: str):
 
 
 dashboard.pending_provider = _pending_ask
+
+
+def _forget_chat(session_id: str) -> None:
+    forget = getattr(_agent, "forget", None)
+    if forget:
+        forget(session_id)
+
+
+dashboard.on_delete = _forget_chat
 
 
 class RemindersIn(BaseModel):

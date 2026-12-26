@@ -8,7 +8,7 @@ if not exist .venv (
   exit /b
 )
 call .venv\Scripts\activate
-pip install -q -r requirements.txt
+call install_packages.bat
 
 findstr /b /r /c:"ACCESS_PIN=.......*" .env >nul 2>&1 || (
   echo .env mein kam se kam 6 characters ka PIN daalo, jaise: ACCESS_PIN=meraPin2026

@@ -80,7 +80,7 @@ def test_cloud_token_cannot_be_changed(db):
 
 # ---------- other websites, unencrypted access, odd links ----------
 def test_nothing_changes_through_a_plain_link(pc):
-    mem.add_reminder("pill", at_time="2020-01-01 09:00")
+    mem.add_reminder("pill", 5)
     assert {pc.get(f"/api/reminders/{x}").status_code for x in ("poll", "due")} <= {404, 405}
     evil = {"origin": "https://evil.example"}
     for path in ("/api/reminders/poll", "/api/todos/clear_done", "/api/import"):
@@ -120,7 +120,7 @@ def test_checks_that_used_to_be_skipped(monkeypatch):
 # ---------- reminders ----------
 def test_reminder_counts_only_once_a_page_showed_it(pc):
     at = (local_now() - timedelta(minutes=3)).strftime("%Y-%m-%d %H:%M")
-    mem.add_reminder("tea", at_time=at)
+    mem.add_reminder("tea", 5); old = mem._load(); old["reminders"][0]["due"] = at; mem._save(old)
     first = pc.post("/api/reminders/poll", json={}).json()["items"]
     assert first == pc.post("/api/reminders/poll", json={}).json()["items"]  # a lost answer loses nothing
     pc.post("/api/reminders/poll", json={"seen": [first[0]["key"], "999@x"]})
@@ -136,7 +136,7 @@ def test_pc_shows_a_reminder_nobody_saw_once(pc, monkeypatch):
     shown = []
     monkeypatch.setattr(reminders.platform, "system", lambda: "Windows")
     monkeypatch.setattr(reminders, "notify", lambda text, title="": shown.append(text))
-    mem.add_reminder("tea", at_time=(local_now() - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M"))
+    mem.add_reminder("tea", 5); old = mem._load(); old["reminders"][0]["due"] = (local_now() - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M"); mem._save(old)
     mem.add_reminder("just now", at_time=local_now().strftime("%Y-%m-%d %H:%M"))
     reminders.tick(); reminders.tick()
     assert shown == ["tea"] and {r["text"] for r in mem.due_reminders()} == {"tea", "just now"}
@@ -402,7 +402,7 @@ def test_database_address_is_never_guessed(monkeypatch):
     monkeypatch.setattr(cloud._http, "request", lambda *a, **k: pytest.fail("the key must not leave"))
     with pytest.raises(HTTPException) as e:
         cloud.sb("GET", "agent_kv")
-    assert "SUPABASE_URL" in e.value.detail and "SUPABASE_URL" in cloud.config()["needs_setup"]
+    assert "SUPABASE_URL" in e.value.detail and not TestClient(cloud.app).get("/api/ping").json()["ready"]
     body = base64.urlsafe_b64encode(json.dumps({"ref": "abcdefghijklmnopqrst"}).encode()).decode().rstrip("=")
     monkeypatch.setenv("SUPABASE_SERVICE_KEY", f"eyJx.{body}.sig")
     assert cloud.supabase_url() == "https://abcdefghijklmnopqrst.supabase.co"

@@ -223,6 +223,11 @@ Not added on purpose: playwright-mcp. The agent already has its own Playwright t
 
 GitHub Actions runs all the Python tests on every push on Linux **and on Windows** (where the real Windows checks and `python -m app.selftest --ci` run too), checks that both versions of the web page build, and scans for secrets.
 
+## Security, privacy and updates
+* [SECURITY.md](SECURITY.md): what protects you, what cannot, and what to do when a key leaks
+* [PRIVACY.md](PRIVACY.md): where your data is and who receives it
+* [RELEASING.md](docs/RELEASING.md): updating, going back to an older version, restoring data
+
 ## UI documentation
 * [DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) — tokens, contrast, components, voice-orb states
 * [FRONTEND_IMPLEMENTATION.md](docs/FRONTEND_IMPLEMENTATION.md) — architecture, which screens work on the local vs cloud backend, how to run the UI tests

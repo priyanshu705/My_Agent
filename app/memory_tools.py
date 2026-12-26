@@ -149,6 +149,8 @@ def add_reminder(text: str, minutes_from_now: int = 0, at_time: str = "") -> str
             due = datetime.strptime(at_time, "%Y-%m-%d %H:%M")
         except ValueError:
             return "Use the time format 'YYYY-MM-DD HH:MM'."
+        if due < local_now() - timedelta(minutes=2):
+            return f"That time ({due:%d %b %Y, %I:%M %p}) has already passed, so I set no reminder. Ask for a time in the future."
     elif minutes_from_now > 0:
         due = local_now() + timedelta(minutes=minutes_from_now)
     else:

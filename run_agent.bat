@@ -5,7 +5,7 @@ cd /d "%~dp0"
 if not exist .venv (
     python -m venv .venv || (echo Install Python first: https://www.python.org/downloads/ & pause & exit /b)
     call .venv\Scripts\activate
-    pip install -r requirements.txt
+    call install_packages.bat
 ) else (
     call .venv\Scripts\activate
 )

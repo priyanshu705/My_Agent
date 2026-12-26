@@ -40,6 +40,9 @@ def for_speech(text: str) -> str:
     t = _EMOJI.sub(" ", t)
     t = re.sub(r"(?<=\d),(?=\d)", "", t)                        # 1,50,000 -> 150000 (Indian and Western grouping)
     rupee = " रुपये" if hindi else " rupees"
+    big = {"k": "thousand", "l": "lakh", "lac": "lakh", "lacs": "lakh", "lakhs": "lakh", "cr": "crore", "crores": "crore"}
+    t = re.sub(r"(?:₹|\bRs\.?|\bINR)\s*(\d+(?:\.\d+)?)\s*(k|lakhs?|lacs?|l|crores?|cr|हज़ार|हजार|लाख|करोड़)(?![\w\u0900-\u097f])",
+               lambda m: f"{m.group(1)} {big.get(m.group(2).lower(), m.group(2).lower())}{rupee}", t, flags=re.I)  # ₹1.5 lakh
     t = re.sub(r"(?:₹|\bRs\.?|\bINR)\s*(\d+(?:\.\d+)?)(?:\s*/-)?", lambda m: m.group(1) + rupee, t, flags=re.I)
     t = re.sub(r"\$\s*(\d+(?:\.\d+)?)", r"\1 dollars", t)
     t = re.sub(r"(\d)\s*%", r"\1 percent" if not hindi else r"\1 प्रतिशत", t)
@@ -52,6 +55,9 @@ def for_speech(text: str) -> str:
     for rx, word in ABBR:
         t = re.sub(rx, word, t, flags=re.I)
     t = re.sub(r"\s&\s", " aur " if hindi else " and ", t)
+    per = {"kg": "kilo", "km": "kilometre", "l": "litre", "pc": "piece", "hr": "hour", "mo": "month", "yr": "year"}
+    t = re.sub(r"(?<=\w)\s*/\s*(kg|km|gm?|l|litre|pcs?|piece|hr|hour|day|night|week|mo|month|yr|year|person|head|seat)\b",
+               lambda m: " per " + per.get(m.group(1).lower(), m.group(1)), t, flags=re.I)  # ₹50/kg
     t = re.sub(r"(?<=[A-Za-z])/(?=[A-Za-z])", " or ", t)        # veg/non-veg -> veg or non-veg
     t = re.sub(r"\s+([.,!?।])", r"\1", t)
     return re.sub(r"\s+", " ", t).strip()

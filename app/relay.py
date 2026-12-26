@@ -17,6 +17,8 @@ from pathlib import Path
 import httpx
 from dotenv import load_dotenv
 
+from .reminders import notify
+
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 CLOUD_URL = os.getenv("CLOUD_URL", "").rstrip("/")
@@ -126,7 +128,11 @@ class Relay:
                 if r.status_code != 200:
                     raise RuntimeError(f"poll {r.status_code}")
                 backoff = 1
-                job = r.json().get("job")
+                data = r.json()
+                for text in data.get("reminders") or []:  # saved in the cloud, and no page is open to show them
+                    log("Reminder: " + text)
+                    notify(text)
+                job = data.get("job")
                 if not job:
                     continue
                 log(f"Job #{job['id']}: {job['kind']}")

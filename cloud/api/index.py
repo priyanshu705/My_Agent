@@ -36,7 +36,40 @@ TZ = ZoneInfo(os.getenv("TIMEZONE", "Asia/Kolkata"))
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models/"
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+class BodyLimit:
+    """Refuse request bodies that are too large by counting what really arrives. The Content-Length header alone can be
+    missing (chunked uploads) or wrong."""
+
+    def __init__(self, app, limits: dict[str, int], default: int):
+        self.app, self.limits, self.default = app, limits, default
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] in ("GET", "HEAD", "OPTIONS"):
+            return await self.app(scope, receive, send)
+        limit, body, more = self.limits.get(scope["path"], self.default), b"", True
+        while more:
+            msg = await receive()
+            if msg["type"] != "http.request":  # the client went away
+                return
+            body, more = body + msg.get("body", b""), msg.get("more_body", False)
+            if len(body) > limit:
+                await send({"type": "http.response.start", "status": 413, "headers": [(b"content-type", b"application/json")]})
+                return await send({"type": "http.response.body", "body": b'{"detail": "Request too large"}'})
+        sent = False
+
+        async def replay():
+            nonlocal sent
+            if sent:
+                return await receive()
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        await self.app(scope, replay, send)
+
+
 app = FastAPI(title="My_Agent cloud")
+app.add_middleware(BodyLimit, limits={"/api/import": 4_000_000}, default=64_000)  # added first = runs after the sign-in check
 _http = httpx.Client(timeout=25)
 import logging
 log = logging.getLogger("agent")
@@ -170,6 +203,11 @@ def check_sid(sid: str) -> str:
     return sid
 
 
+def _bearer(request: Request) -> str:
+    auth = request.headers.get("authorization", "")
+    return auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+
+
 OPEN_PATHS = {"/api/ping", "/api/login", "/api/config", "/api/google/callback"}
 
 
@@ -194,8 +232,7 @@ async def guard(request: Request, call_next):
         return await call_next(request)
     if len(env("ACCESS_PIN")) < MIN_PIN:
         return JSONResponse({"detail": "ACCESS_PIN (6+ characters) is not set on the server."}, status_code=403)
-    tok = request.headers.get("authorization", "")[7:] if request.headers.get("authorization", "").lower().startswith("bearer ") else ""
-    if not valid_token(tok):
+    if not valid_token(_bearer(request)):
         return JSONResponse({"detail": "Login required"}, status_code=401)
     if request.method == "POST":
         try:
@@ -213,7 +250,8 @@ async def guard(request: Request, call_next):
 
 @app.get("/api/ping")
 def ping():
-    return {"ok": True, "cloud": True}
+    ready = len(env("ACCESS_PIN")) >= MIN_PIN and bool(env("SUPABASE_SERVICE_KEY") and supabase_url()) and bool(env("GEMINI_API_KEY") or env("LLM_ROUTER_KEY"))
+    return {"ok": True, "cloud": True, "ready": ready}
 
 
 class LoginIn(BaseModel):
@@ -272,7 +310,7 @@ def login(body: LoginIn, request: Request):
 @app.post("/api/logout")
 def logout(request: Request):
     """Ends this sign-in for good: a copy of its token stops working too."""
-    tid = _token_id(request.headers.get("authorization", "")[7:])
+    tid = _token_id(_bearer(request))
     kv_set("signedout:" + tid, {})
     _signed_out[tid] = (time.time(), True)
     try:  # tokens this old have expired anyway
@@ -284,7 +322,10 @@ def logout(request: Request):
 
 
 @app.get("/api/config")
-def config():
+def config(request: Request):
+    """Open to everyone, so without a sign-in it only says what a new installation is still missing."""
+    if not valid_token(_bearer(request)):
+        return {"cloud": True, "needs_setup": [] if len(env("ACCESS_PIN")) >= MIN_PIN else ["ACCESS_PIN"]}
     return {
         "agent_name": env("AGENT_NAME", "Agent"), "wake_word": env("WAKE_WORD", "hey agent"),
         "user_name": env("USER_NAME", "Om"), "recognition_lang": env("RECOGNITION_LANG", "en-IN"),
@@ -410,14 +451,26 @@ def mail_list(q: str, n: int = 8) -> list[dict]:
     return out
 
 
+def _html_text(page: str) -> str:
+    """Readable text of an HTML mail, without its styles, scripts and hidden head."""
+    page = re.sub(r"(?is)<(style|script|head|title)\b.*?</\1\s*>|<!--.*?-->", " ", page)
+    page = re.sub(r"(?i)<(br|/p|/div|/tr|/li|/h\d)\b[^>]*>", "\n", page)
+    text = html.unescape(re.sub(r"<[^>]+>", " ", page))
+    return re.sub(r"\s*\n\s*", "\n", re.sub(r"[ \t\xa0\u200b\u200c\u034f]+", " ", text)).strip()
+
+
 def _body_text(payload: dict) -> str:
-    if payload.get("mimeType", "").startswith("text/plain") and payload.get("body", {}).get("data"):
-        return base64.urlsafe_b64decode(payload["body"]["data"] + "==").decode("utf-8", "ignore")
-    for part in payload.get("parts", []) or []:
-        t = _body_text(part)
-        if t:
-            return t
-    return ""
+    """The mail's text: the plain version wherever it is, else the HTML version made readable."""
+    found = {"text/plain": "", "text/html": ""}
+
+    def walk(part: dict) -> None:
+        kind, data = (part.get("mimeType") or "").split(";")[0], (part.get("body") or {}).get("data")
+        if kind in found and data and not found[kind] and not part.get("filename"):
+            found[kind] = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", "ignore")
+        for p in part.get("parts") or []:
+            walk(p)
+    walk(payload)
+    return found["text/plain"].strip() or _html_text(found["text/html"])
 
 
 def calendar_events(days: int = 3, n: int = 25) -> list[dict]:
@@ -475,12 +528,12 @@ def dash_mail():
 # ------------------------------------------------------------------ to-do / notes / reminders
 
 class TextIn(BaseModel):
-    text: str
+    text: str = Field(max_length=5000)
 
 
 class ReminderIn(BaseModel):
-    text: str
-    minutes: int = 10
+    text: str = Field(min_length=1, max_length=1000)
+    minutes: int = Field(default=10, ge=1, le=60 * 24 * 366)
 
 
 def fmt_local(iso: str) -> str:
@@ -513,10 +566,9 @@ def todo_add(body: TextIn):
 
 
 @app.post("/api/todos/{i}/toggle")
-def todo_toggle(i: int):
+def todo_toggle(i: int, expect: str = ""):
+    _row("agent_todos", i, "text", expect)
     rows = sb("GET", "agent_todos", {"id": f"eq.{i}", "select": "done"})
-    if not rows:
-        raise HTTPException(404, "no such todo")
     sb("PATCH", "agent_todos", {"id": f"eq.{i}"}, {"done": not rows[0]["done"]})
     return {"ok": True}
 
@@ -654,6 +706,31 @@ class PcProgressIn(BaseModel):
     label: str = Field(default="", max_length=200)
 
 
+def clean_up() -> None:
+    """Once a day: remove counters, live status and finished PC jobs that nobody needs any more. Best effort."""
+    last = kv_get("cleaned") or {}
+    if time.time() - float(last.get("t", 0)) < 86400:
+        return
+    kv_set("cleaned", {"t": time.time()})
+    old = (now() - timedelta(days=2)).isoformat()
+    for prefix in ("rate:", "act:", "actpc:", "fail:", "pin:", "popup:", "pcpend:"):
+        sb("DELETE", "agent_kv", {"key": f"like.{prefix}*", "updated_at": f"lte.{old}"}, prefer="return=minimal")
+    sb("DELETE", "agent_jobs", {"status": "eq.done", "created_at": f"lte.{(now() - timedelta(days=30)).isoformat()}"}, prefer="return=minimal")
+
+
+def unseen_reminders() -> list[str]:
+    """Reminders no page has shown for over a minute: the PC shows them on its screen. Each is handed over only once."""
+    due = sb("GET", "agent_reminders", {"delivered": "eq.false", "due_at": f"lte.{(now() - timedelta(seconds=75)).isoformat()}",
+                                        "select": "id,text,due_at", "order": "due_at.desc", "limit": "10"})
+    out = []
+    for r in due:
+        key = f"popup:{r['id']}@{r['due_at']}"
+        if kv_get(key) is None:
+            kv_set(key, {})
+            out.append(r["text"])
+    return out
+
+
 def expire_jobs(cutoff: str) -> None:
     """Close commands the PC never picked up. The status filter means a job is either run or cancelled, never both."""
     sb("PATCH", "agent_jobs", {"status": "eq.pending", "created_at": f"lte.{cutoff}"},
@@ -665,6 +742,14 @@ def pc_poll():
     kv_set("pc_seen", {"t": time.time()})
     end, i = time.time() + 20, 0
     expire_jobs((now() - timedelta(seconds=JOB_TTL)).isoformat())
+    try:
+        clean_up()
+        popups = unseen_reminders()
+    except HTTPException as e:  # never let this side work stop a command
+        log.warning("reminder or clean-up check failed: %s", e.detail)
+        popups = []
+    if popups:
+        return {"job": None, "reminders": popups}
     while True:
         cutoff = (now() - timedelta(seconds=JOB_TTL)).isoformat()
         rows = sb("GET", "agent_jobs", {"status": "eq.pending", "created_at": f"gt.{cutoff}", "order": "id.asc", "limit": "1", "select": "id,session_id,kind,payload"})

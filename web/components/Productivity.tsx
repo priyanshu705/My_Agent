@@ -113,7 +113,7 @@ export function Reminders() {
       {due.length > 0 && <><h2 className="mb-2 text-sm font-semibold">Due now</h2><Card as="div" className="mb-5"><ul className="divide-y divide-line">{due.map((r, i) => <Row key={i} r={r} tone="warning" />)}</ul></Card></>}
       <h2 className="mb-2 text-sm font-semibold">Upcoming</h2>
       {upcoming.length === 0 ? <Card><EmptyState icon={Bell} title="No upcoming reminders" hint="Add one above, or say “10 minute baad yaad dilana”." /></Card> : <Card as="div"><ul className="divide-y divide-line">{upcoming.map((r, i) => <Row key={i} r={r} tone="info" />)}</ul></Card>}
-      <p className="mt-3 text-xs text-muted">Fired and cancelled reminders are not listed. Snooze moves a reminder to 10 minutes from now. {mode === "local" ? "When no page is open, Windows shows the reminder on the PC." : "Reminders saved here appear only while this page is open on a device."}</p>
+      <p className="mt-3 text-xs text-muted">Fired and cancelled reminders are not listed. Snooze moves a reminder to 10 minutes from now. {mode === "local" ? "When no page is open, Windows shows the reminder on the PC." : "Reminders appear on open pages. When none is open, the PC shows them while its agent is connected."}</p>
     </div>
   );
 }

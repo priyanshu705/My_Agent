@@ -525,7 +525,7 @@ export const useStore = create<State>((set, get) => {
 
     addTodo: async (t) => { await api("/api/todos", { method: "POST", json: { text: t } }); await get().refreshDash(); },
     toggleTodo: async (i) => {
-      try { await api(`/api/todos/${i}/toggle`, { method: "POST" }); }
+      try { const seen = get().dash.todos.find((t) => t.i === i)?.task ?? ""; await api(`/api/todos/${i}/toggle?expect=${encodeURIComponent(seen)}`, { method: "POST" }); }
       catch { get().toast("Could not update the task. It was not changed.", true); void get().refreshStatus(); return; }
       await get().refreshDash();
     },
