@@ -349,11 +349,13 @@ def test_daily_copy_keeps_a_week(pc, tmp_path):
     backup.daily()
     assert not (tmp_path / "backups").exists()  # nothing saved yet, nothing to copy
     fill()
+    (tmp_path / "old.tmp").write_text("x"); os.utime(tmp_path / "old.tmp", (1, 1)); (tmp_path / "new.tmp").write_text("x")
     (tmp_path / "backups").mkdir()
     for d in range(1, 10):
         (tmp_path / "backups" / f"my_agent-2020-01-0{d}.json").write_text("{}")
     backup.daily()
     names = sorted(p.name for p in (tmp_path / "backups").iterdir())
+    assert not (tmp_path / "old.tmp").exists() and (tmp_path / "new.tmp").exists()
     assert len(names) == 7 and names[-1] == backup.file_name() and pc.get("/api/health").json()["last_backup"] in names[-1]
 
 

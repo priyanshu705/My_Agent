@@ -6,6 +6,7 @@ adds what is missing: it never deletes or overwrites anything. Chats, keys, PINs
 
 import json
 import os
+import time
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -96,6 +97,16 @@ def restore(copy: Copy) -> str:
     return f"Restored {added} items." if added else "Everything in that copy is already here."
 
 
+def remove_leftovers() -> None:
+    """Half-written files that a crash left behind. They hold private data and are never used again."""
+    for f in DATA.glob("*.tmp"):
+        try:
+            if time.time() - f.stat().st_mtime > 3600:  # never one that is being written now
+                f.unlink()
+        except OSError:
+            pass
+
+
 def daily() -> None:
     """Keep one copy per day for a week, outside the files in use. Nothing is written while there is nothing to save."""
     folder = DATA / "backups"
@@ -106,6 +117,7 @@ def daily() -> None:
     if not any(copy[k] for k in ("notes", "todos", "facts", "summaries", "profile", "contacts", "reminders")):
         return
     atomic_write(path, json.dumps(copy, ensure_ascii=False, indent=1))
+    remove_leftovers()
     for old in sorted(folder.glob("my_agent-*.json"))[:-KEEP_DAYS]:
         old.unlink(missing_ok=True)
 
