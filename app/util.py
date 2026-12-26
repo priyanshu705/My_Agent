@@ -49,6 +49,23 @@ def atomic_write(path: Path, text: str) -> None:
         raise
 
 
+def setup_logging() -> None:
+    """Also keep problems in data/agent.log (3 files of 1 MB at most): with autostart there is no window to see them in."""
+    from logging.handlers import RotatingFileHandler
+    folder = Path(__file__).resolve().parent.parent / "data"
+    root = logging.getLogger()
+    if any(isinstance(h, RotatingFileHandler) for h in root.handlers):
+        return
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        h = RotatingFileHandler(folder / "agent.log", maxBytes=1_000_000, backupCount=2, encoding="utf-8", delay=True)
+    except OSError:
+        return
+    h.setLevel(logging.WARNING)
+    h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    root.addHandler(h)
+
+
 class DataLock:
     """One lock for everything in data/, across threads AND across programs: run.bat and run_agent.bat can run together,
     and without it one would overwrite what the other just saved. Hold it from loading a file until it is saved.

@@ -24,6 +24,8 @@ def is_public_url(url: str) -> bool:
     except ValueError:
         return False
     host = (u.hostname or "").lower()
+    if re.search(r'[\s<>"`^|\\]', url):  # never valid in a link; browsers read some of them differently than we do
+        return False
     if u.scheme not in ("http", "https") or not host or u.username or u.password:
         return False
     if host == "localhost" or host.endswith((".local", ".internal", ".localhost")) or "." not in host and ":" not in host:

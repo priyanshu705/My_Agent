@@ -1,7 +1,8 @@
 "use client";
-import { useEffect, useState, type ReactNode } from "react";
-import { Bell, Mic, Monitor, Moon, Play, RotateCcw, Sun, Trash2 } from "lucide-react";
-import { useStore } from "@/lib/store";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { api, apiRaw } from "@/lib/api";
+import { Bell, Download, Mic, Monitor, Moon, Play, RotateCcw, Sun, Trash2, Upload } from "lucide-react";
+import { isThisPc, useStore } from "@/lib/store";
 import { CLOUD_VOICES, voice } from "@/lib/voice";
 import { useIntegrations } from "./Integrations";
 import { Badge, Button, Card, Dialog, Field, Input, PageHeader, Switch, cn } from "./ui";
@@ -28,9 +29,39 @@ function usePerm(name: "microphone" | "notifications") {
 }
 const permTone = (s: string) => (s === "granted" ? "success" : s === "denied" ? "danger" : "neutral") as "success" | "danger" | "neutral";
 
+/** Download everything that was saved, or add a downloaded copy back. Restoring only adds what is missing. */
+function DataCopy() {
+  const { mode, toast, refreshDash, loadMemory } = useStore(); const pick = useRef<HTMLInputElement>(null); const [busy, setBusy] = useState("");
+  const save = async () => {
+    setBusy("save");
+    try {
+      const r = await apiRaw("/api/export", { timeout: 60000 }); if (!r.ok) throw new Error(`Request failed (${r.status})`);
+      const url = URL.createObjectURL(await r.blob()); const a = document.createElement("a");
+      a.href = url; a.download = `my_agent-${new Date().toISOString().slice(0, 10)}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (e: any) { toast(e?.message || "Could not download the copy.", true); } finally { setBusy(""); }
+  };
+  const load = async (f?: File) => {
+    if (!f) return; setBusy("load");
+    try {
+      let json: unknown; try { json = JSON.parse(await f.text()); } catch { throw new Error("That file is not a copy of My Agent data."); }
+      if ((json as any)?.app !== "my_agent") throw new Error("That file is not a copy of My Agent data.");
+      const r = await api<{ message: string }>("/api/import", { method: "POST", json, timeout: 60000 }); toast(r.message, true);
+      await Promise.all([refreshDash(), loadMemory()]);
+    } catch (e: any) { toast(e?.message || "Could not restore the copy.", true); } finally { setBusy(""); if (pick.current) pick.current.value = ""; }
+  };
+  return (
+    <Field label="Copy of your data" hint={`Notes, tasks, reminders, facts and booking details${mode === "local" ? ", and contacts" : ""}. Restoring adds what is missing and deletes nothing. The file is not encrypted, so keep it private.${mode === "local" ? " The PC also keeps one copy a day for 7 days in data\\backups, so something you delete stays in those copies until then." : ""}`}>
+      <Button size="sm" icon={Download} loading={busy === "save"} disabled={!!busy} onClick={() => void save()}>Download</Button>
+      <Button size="sm" icon={Upload} loading={busy === "load"} disabled={!!busy} onClick={() => pick.current?.click()}>Restore</Button>
+      <input ref={pick} type="file" accept="application/json,.json" className="hidden" aria-label="Copy to restore" tabIndex={-1} onChange={(e) => void load(e.target.files?.[0])} />
+    </Field>
+  );
+}
+
 export default function Settings() {
   const { settings, setSettings, cfg, playSample, mode, logout, deleteAllSessions, sessions, toast, wakeActive, wakeNote, go } = useStore();
   const items = useIntegrations(); const mic = usePerm("microphone"); const notif = usePerm("notifications");
+  const onThisPc = isThisPc(mode);
   const [wipe, setWipe] = useState(false); const [reset, setReset] = useState(false);
   const on = items.filter((i) => i.state.tone === "success").length;
   const themes: [Theme, string, typeof Sun][] = [["light", "Light", Sun], ["dark", "Dark", Moon], ["system", "System", Monitor]];
@@ -104,9 +135,11 @@ export default function Settings() {
               {themes.map(([k, l, Icon]) => <button key={k} type="button" role="radio" aria-checked={settings.theme === k} onClick={() => setSettings({ theme: k })} className={cn("inline-flex min-h-[40px] [@media(pointer:coarse)]:min-h-[44px] items-center gap-1.5 rounded-md px-3 text-sm font-medium", settings.theme === k ? "bg-primary text-white" : "text-muted hover:text-ink")}><Icon size={14} aria-hidden />{l}</button>)}</div></Field>
           </Section>
 
-          <Section title="Privacy" intro="Conversations and notes stay on your PC. Text you send is processed by the AI provider you configured.">
+          <Section title="Privacy" intro={mode === "local" ? "Conversations and notes are saved on your PC. Text you send is processed by the AI provider you configured." : "Conversations, notes, facts and booking details are saved in your cloud database (Supabase). Text you send is processed by the AI provider you configured."}>
             <Field label="Conversations" hint={`${sessions.length} stored on the backend.`}><Button variant="danger" size="sm" icon={Trash2} onClick={() => setWipe(true)} disabled={sessions.length === 0}>Delete all</Button></Field>
-            <Field label="Sign out of this browser"><Button size="sm" onClick={logout}>Sign out</Button></Field>
+            <DataCopy />
+            {onThisPc ? <Field label="Sign-in" hint="On this PC the app opens without a PIN, so there is nothing to sign out of. Other devices need the PIN."><Badge tone="neutral" dot={false}>This PC</Badge></Field>
+              : <Field label="Sign out of this browser" hint="Ends this sign-in on the server too."><Button size="sm" onClick={() => void logout()}>Sign out</Button></Field>}
           </Section>
 
           <Section title="Advanced">

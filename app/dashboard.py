@@ -535,11 +535,21 @@ def _bearer(request: Request) -> str:
     return request.cookies.get("agent_auth", "")
 
 
+def lan_http_allowed() -> bool:
+    return os.getenv("ALLOW_LAN_HTTP", "0") == "1"
+
+
 async def guard(request: Request, call_next):
     """PC itself: always allowed. Anyone else: only with a valid login token."""
     if request.method == "OPTIONS" or is_local(request):
         return await call_next(request)
     path = request.url.path
+    if (request.client.host if request.client else "") not in LOCAL_HOSTS and request.url.scheme != "https" and not lan_http_allowed():
+        # Straight from the network means plain HTTP: anyone on the same Wi-Fi could read the PIN. The tunnel program connects
+        # from this PC. Uvicorn may replace that address with the phone's, but then it also sets https from the tunnel's
+        # headers, and it believes such headers only when they come from this PC.
+        return JSONResponse({"detail": "This connection is not encrypted, so sign-in is off. On the PC start run_online.bat and open the https link it shows."},
+                            status_code=403)
     pin = _pin()
     if not pin or len(pin) < MIN_PIN_LEN:
         msg = ("Remote access is disabled. Set an ACCESS_PIN of at least %d characters in .env." % MIN_PIN_LEN)
@@ -590,9 +600,9 @@ def login(body: LoginIn, request: Request):
 
 @router.post("/api/logout")
 def logout(request: Request):
-    tok = _bearer(request)
     with _token_lock:
-        _load_tokens().pop(tok, None)
+        for tok in (_bearer(request), request.cookies.get("agent_auth", "")):
+            _load_tokens().pop(tok, None)
         _save_tokens()
     resp = JSONResponse({"ok": True})
     resp.delete_cookie("agent_auth")

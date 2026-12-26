@@ -35,7 +35,7 @@ Risky actions (closing apps, typing, pressing keys, locking the screen, shutdown
 3. Download this repo: **Code → Download ZIP**, then extract it (or `git clone`).
 4. Double-click **`run.bat`**.
    * The first run installs everything and opens a `.env` file in Notepad. Paste your key after `GEMINI_API_KEY=`, save, and close it.
-   * Double-click `run.bat` again. The first run also builds the web UI (needs [Node.js 18+](https://nodejs.org); without it, a page explains how and links to the hosted UI). The agent opens at **http://localhost:8000**.
+   * Double-click `run.bat` again. The first run also builds the web UI (needs [Node.js 20.9+](https://nodejs.org); without it, a page explains how and links to the hosted UI). The agent opens at **http://localhost:8000**.
 5. Open it in **Chrome or Edge** and allow microphone access.
 
 ### Check that everything works on your PC
@@ -118,6 +118,9 @@ If WhatsApp changes its website and something stops working, a screenshot is sav
 | `VOICE_LANG` | Voice used to speak replies |
 | `TIMEZONE` | Default `Asia/Kolkata`, used for Calendar and reminders |
 | `WA_HEADLESS` | `1` hides the WhatsApp window (after the QR login) |
+| `WA_MAX_LATE_MINUTES` | A scheduled WhatsApp that is later than this (default `60`) is not sent any more; you are told instead |
+| `REMINDER_POPUPS` | `1` (default): Windows shows a reminder when no page is open; `0` turns that off |
+| `ALLOW_LAN_HTTP` | `0` (default): sign-in only over an encrypted link. `1` allows plain Wi-Fi access with `run_phone.bat` on a network you trust |
 
 Notes, to-dos, reminders, facts, chat summaries, your booking profile, contacts and the WhatsApp login are saved in the `data/` folder on your PC. They never go to GitHub.
 
@@ -180,7 +183,9 @@ Write a normal Python function with type hints and a docstring in any `*_tools.p
 
 ## Safety
 
-* The server only listens on `127.0.0.1`, so nobody else on your network can control your PC.
+* The server only listens on `127.0.0.1`, so nobody else on your network can control your PC. Phones come in through the encrypted link of `run_online.bat` and need the PIN.
+* **Copies:** Settings, "Copy of your data" downloads your notes, tasks, reminders, facts, booking details and contacts, and can restore them. The PC also keeps one copy a day for 7 days in `data\backups`. The files are not encrypted.
+* Problems are written to `data\agent.log`.
 * Only the app's own page on this PC works without the PIN. Other websites are refused, even in the same browser.
 * On web pages, every button the agent does not recognise as harmless asks you first, and Enter works only in search boxes.
 * WhatsApp questions show the exact contact and number (or chat). If several people match, the agent asks which one.

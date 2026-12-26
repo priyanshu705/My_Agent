@@ -41,11 +41,11 @@ def test_bad_timezone_falls_back(monkeypatch):
 def test_reminder_fires_in_user_timezone(memfile, monkeypatch):
     monkeypatch.setenv("TIMEZONE", "Pacific/Kiritimati")
     mem.add_reminder("chai", minutes_from_now=1)
-    assert mem.pop_due_reminders() == []
+    assert mem.due_reminders() == []
     db = json.loads(memfile.read_text())
     db["reminders"][0]["due"] = (util.local_now() - timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M")
     memfile.write_text(json.dumps(db))
-    assert mem.pop_due_reminders() == ["chai"]
+    assert [r["text"] for r in mem.due_reminders()] == ["chai"]
 
 
 # ---------- memory ----------

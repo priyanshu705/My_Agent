@@ -116,7 +116,7 @@ def main() -> None:
         raise SystemExit(".env mein kam se kam 6 characters ka ACCESS_PIN set karo (jaise ACCESS_PIN=meraPin2026), phir dobara chalao.")
     DATA.mkdir(exist_ok=True)
     exe = find_cloudflared()
-    server = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(PORT)])
+    server = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(PORT), "--no-proxy-headers"])
     tunnel = None
     try:
         wait_for_server(server)

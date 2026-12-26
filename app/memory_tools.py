@@ -168,19 +168,41 @@ def list_reminders() -> str:
     return "\n".join(f"{r['id']}. {r['text']} at {r['due']}" for r in sorted(rem, key=lambda r: r["due"]))
 
 
-def pop_due_reminders() -> list[str]:
-    """Used by the web UI poller (not an AI tool)."""
-    now = _now()
-    due = []
+def _key(r: dict) -> str:
+    return f"{r['id']}@{r['due']}"  # the time is part of it: after a snooze it is a new reminder
+
+
+def due_reminders() -> list[dict]:
+    """Reminders to show now: every one nobody has seen yet, and for ten minutes also those another device showed."""
+    now, recent = _now(), (local_now() - timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M")
+    return [{"key": _key(r), "text": r["text"]} for r in _load()["reminders"]
+            if r["due"] <= now and (not r["fired"] or r["due"] >= recent)]
+
+
+def mark_seen(keys: list[str]) -> None:
+    """A page showed these reminders to the user."""
+    if not keys:
+        return
     with _lock:
         db = _load()
-        for r in db["reminders"]:
-            if not r["fired"] and r["due"] <= now:
-                r["fired"] = True
-                due.append(r["text"])
-        if due:
+        hits = [r for r in db["reminders"] if not r["fired"] and _key(r) in keys]
+        for r in hits:
+            r["fired"] = True
+        if hits:
             _save(db)
-    return due
+
+
+def claim_unseen(seconds: int = 75) -> list[str]:
+    """Due reminders no page has shown after this time: the PC itself must tell the user. Each is returned only once."""
+    before = (local_now() - timedelta(seconds=seconds)).strftime("%Y-%m-%d %H:%M")
+    with _lock:
+        db = _load()
+        hits = [r for r in db["reminders"] if not r["fired"] and r["due"] <= before and r.get("popup") != r["due"]]
+        for r in hits:
+            r["popup"] = r["due"]  # stays unseen, so a page opened later still shows it
+        if hits:
+            _save(db)
+    return [r["text"] for r in hits]
 
 
 # ---------------- Long-term facts ----------------

@@ -318,7 +318,7 @@ def calendar_update_event(event_id: str, new_start: str = "", new_title: str = "
 
     Args:
         event_id: The event id.
-        new_start: New start 'YYYY-MM-DD HH:MM' (empty = keep).
+        new_start: New start 'YYYY-MM-DD HH:MM', or only 'YYYY-MM-DD' to move an all-day event (empty = keep).
         new_title: New title (empty = keep).
         new_duration_minutes: New length in minutes (0 = keep).
     """
@@ -326,7 +326,19 @@ def calendar_update_event(event_id: str, new_start: str = "", new_title: str = "
     e = cal.events().get(calendarId="primary", eventId=event_id).execute()
     if new_title:
         e["summary"] = new_title
-    if new_start or new_duration_minutes:
+    all_day = "dateTime" not in e.get("start", {})
+    if all_day and new_start and re.fullmatch(r"\d{4}-\d{2}-\d{2}", new_start.strip()):  # move the whole-day event, same length
+        length = datetime.strptime(e["end"]["date"], "%Y-%m-%d") - datetime.strptime(e["start"]["date"], "%Y-%m-%d")
+        first = _parse_dt(new_start)
+        e["start"], e["end"] = {"date": f"{first:%Y-%m-%d}"}, {"date": f"{first + length:%Y-%m-%d}"}
+    elif all_day and new_start:  # it gets a time now
+        st = _parse_dt(new_start)
+        end = st + timedelta(minutes=int(new_duration_minutes) or 60)
+        e["start"] = {"dateTime": st.isoformat(), "timeZone": str(tz())}
+        e["end"] = {"dateTime": end.isoformat(), "timeZone": str(tz())}
+    elif all_day and new_duration_minutes:
+        return "This is an all-day event. Give a start time too, then it gets that length."
+    elif new_start or new_duration_minutes:
         old_st = datetime.fromisoformat(e["start"]["dateTime"].replace("Z", "+00:00"))
         old_en = datetime.fromisoformat(e["end"]["dateTime"].replace("Z", "+00:00"))
         st = _parse_dt(new_start) if new_start else old_st
@@ -364,9 +376,15 @@ def calendar_find_free_time(date: str = "", days: int = 7, min_minutes: int = 60
     """
     now = datetime.now(tz())
     first = (_parse_dt(date) if date else now).replace(hour=0, minute=0, second=0, microsecond=0)
-    busy = []
+    busy, all_day = [], []
     for e in _events_between(first, first + timedelta(days=int(days)), 250):
-        if "dateTime" in e.get("start", {}):
+        free = e.get("transparency") == "transparent"  # shown as "Free" in Google Calendar
+        if "date" in e.get("start", {}):
+            a, b = (datetime.strptime(e[k]["date"], "%Y-%m-%d").replace(tzinfo=tz()) for k in ("start", "end"))
+            all_day.append(f"{e.get('summary', '(no title)')} ({a:%a %d %b}{', marked as free' if free else ', counted as busy'})")
+            if not free:
+                busy.append((a, b))
+        elif not free and "dateTime" in e.get("start", {}):
             busy.append((datetime.fromisoformat(e["start"]["dateTime"].replace("Z", "+00:00")).astimezone(tz()),
                          datetime.fromisoformat(e["end"]["dateTime"].replace("Z", "+00:00")).astimezone(tz())))
     busy.sort()
@@ -383,9 +401,10 @@ def calendar_find_free_time(date: str = "", days: int = 7, min_minutes: int = 60
             cur = max(cur, be)
         if (end - cur).total_seconds() >= min_minutes * 60:
             slots.append((cur, end))
+    note = "\nAll-day events: " + "; ".join(all_day[:10]) if all_day else ""
     if not slots:
-        return "No free slot found in this range."
-    return "Free slots:\n" + "\n".join(f"- {a:%a %d %b}: {a:%I:%M %p} - {b:%I:%M %p}" for a, b in slots[:20])
+        return "No free slot found in this range." + note
+    return "Free slots:\n" + "\n".join(f"- {a:%a %d %b}: {a:%I:%M %p} - {b:%I:%M %p}" for a, b in slots[:20]) + note
 
 
 GOOGLE_TOOLS = [gmail_list_unread, gmail_search, gmail_read, find_email_address, gmail_create_draft, gmail_send,

@@ -47,13 +47,13 @@ function useEdit() {
 }
 
 export function Notes() {
-  const { dash, addNote, memory, loadMemory } = useStore(); const [q, setQ] = useState(""); const run = useEdit();
+  const { dash, addNote, memory, loadMemory, mode } = useStore(); const [q, setQ] = useState(""); const run = useEdit();
   useEffect(() => { void loadMemory(); }, [loadMemory]);
   const list = useMemo(() => dash.notes.filter((n) => n.text.toLowerCase().includes(q.trim().toLowerCase())), [dash.notes, q]);
   const total = memory?.counts.notes ?? dash.notes.length;
   return (
     <div>
-      <PageHeader title="Notes" subtitle={`${total} saved on this PC`} />
+      <PageHeader title="Notes" subtitle={`${total} saved ${mode === "local" ? "on this PC" : "in your cloud database"}`} />
       <Card className="mb-4 p-4"><AddForm label="New note" placeholder="Write a note… (Ctrl+Enter to save)" multiline onAdd={addNote} /></Card>
       <div className="mb-3"><SearchBox value={q} onChange={setQ} label="Search notes" /></div>
       {list.length === 0 ? <Card><EmptyState icon={StickyNote} title={q ? "No notes match your search" : "No notes yet"} hint={q ? "Try different words." : "Add one above, or say “note karo …” to the assistant."} /></Card> : (
@@ -94,7 +94,7 @@ export function Tasks() {
 }
 
 export function Reminders() {
-  const { dash, addReminder } = useStore(); const [whenSet, setWhen] = useState<When>(DEFAULT_WHEN); const run = useEdit();
+  const { dash, addReminder, mode } = useStore(); const [whenSet, setWhen] = useState<When>(DEFAULT_WHEN); const run = useEdit();
   const now = Date.now(); const t = (r: { due: string }) => new Date(r.due).getTime();
   const upcoming = dash.reminders.filter((r) => t(r) > now), due = dash.reminders.filter((r) => !(t(r) > now));
   const when = (r: { due: string }) => isNaN(t(r)) ? r.due : new Date(t(r)).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -113,7 +113,7 @@ export function Reminders() {
       {due.length > 0 && <><h2 className="mb-2 text-sm font-semibold">Due now</h2><Card as="div" className="mb-5"><ul className="divide-y divide-line">{due.map((r, i) => <Row key={i} r={r} tone="warning" />)}</ul></Card></>}
       <h2 className="mb-2 text-sm font-semibold">Upcoming</h2>
       {upcoming.length === 0 ? <Card><EmptyState icon={Bell} title="No upcoming reminders" hint="Add one above, or say “10 minute baad yaad dilana”." /></Card> : <Card as="div"><ul className="divide-y divide-line">{upcoming.map((r, i) => <Row key={i} r={r} tone="info" />)}</ul></Card>}
-      <p className="mt-3 text-xs text-muted">Fired and cancelled reminders are not listed. Snooze moves a reminder to 10 minutes from now.</p>
+      <p className="mt-3 text-xs text-muted">Fired and cancelled reminders are not listed. Snooze moves a reminder to 10 minutes from now. {mode === "local" ? "When no page is open, Windows shows the reminder on the PC." : "Reminders saved here appear only while this page is open on a device."}</p>
     </div>
   );
 }

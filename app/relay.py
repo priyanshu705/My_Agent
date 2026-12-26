@@ -21,6 +21,7 @@ load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 CLOUD_URL = os.getenv("CLOUD_URL", "").rstrip("/")
 CLOUD_PIN = os.getenv("CLOUD_PIN", "")
+MAX_REPLY = 7900  # the cloud accepts 8000 characters
 
 
 def log(msg: str) -> None:
@@ -94,6 +95,26 @@ class Relay:
         acts = [{"tool": a.get("tool"), "result": str(a.get("result", ""))[:300]} for a in (out.get("actions") or [])][:12]
         return {"job_id": job["id"], "reply": out.get("reply", ""), "actions": acts, "confirm": out.get("confirm")}
 
+    def send_result(self, res: dict) -> bool:
+        """Deliver a job's result. The work is already done, so a lost answer would leave the phone waiting for nothing:
+        shorten it to what the cloud accepts, retry when the connection fails, and as a last resort say that it was refused."""
+        if len(res.get("reply") or "") > MAX_REPLY:
+            res = {**res, "reply": res["reply"][:MAX_REPLY] + " ... (shortened)"}
+        for wait in (0, 2, 5, 10):
+            if self.stop.wait(wait):
+                break
+            try:
+                r = self.call("POST", "/api/pc/result", json=res, timeout=30)
+            except (httpx.HTTPError, RuntimeError) as e:
+                log(f"Could not deliver the result ({type(e).__name__}), trying again")
+                continue
+            if r.status_code == 200:
+                return True
+            if r.status_code < 500 and r.status_code != 429:  # the cloud does not accept this content: repeating it cannot help
+                res = {"job_id": res["job_id"], "reply": "The task ran on the PC, but its answer could not be transferred. Please check the PC."}
+        log(f"Job #{res['job_id']}: the result could not be delivered")
+        return False
+
     def loop(self) -> None:
         log(f"Connecting to {self.base} …")
         self.login()
@@ -110,7 +131,7 @@ class Relay:
                     continue
                 log(f"Job #{job['id']}: {job['kind']}")
                 res = self.run_job(job)
-                self.call("POST", "/api/pc/result", json=res, timeout=30)
+                self.send_result(res)
                 log(f"Job #{job['id']} done" + (" (waiting for your confirmation)" if res.get("confirm") else ""))
             except (httpx.HTTPError, RuntimeError) as e:
                 log(f"Connection problem: {e}. Retrying in {backoff}s")

@@ -1,6 +1,10 @@
+import os
 import sys
 
 import pytest
+
+os.environ.setdefault("ALLOW_LAN_HTTP", "1")  # tests that play "another device" check the PIN, not the encryption rule
+os.environ.setdefault("SUPABASE_URL", "http://db.invalid")
 
 
 @pytest.fixture(autouse=True)

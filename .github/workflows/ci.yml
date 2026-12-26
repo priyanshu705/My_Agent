@@ -31,6 +31,11 @@ jobs:
       - run: pytest -q -rs
       - run: python tests/test_agent_router.py
       - run: python -m app.selftest --ci
+      # the start script must build the page once, then see that it is up to date
+      - shell: cmd
+        run: |
+          call build_ui.bat
+          python -m app.ui_build || exit /b 1
 
   web:
     runs-on: ubuntu-latest
@@ -42,7 +47,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 20
-      - run: npm install --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
+      - run: npm audit --audit-level=critical
       - run: npm run typecheck
       - run: npm run build
       - run: npm run build:local
