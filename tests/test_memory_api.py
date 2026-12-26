@@ -17,7 +17,7 @@ from app import daily_tools, main, memory_tools as mem  # noqa: E402
 def pc(tmp_path, monkeypatch):
     monkeypatch.setattr(mem, "DATA_FILE", tmp_path / "memory.json")
     monkeypatch.setattr(daily_tools, "PROFILE_FILE", tmp_path / "profile.json")
-    return TestClient(main.app, client=("127.0.0.1", 50000))
+    return TestClient(main.app, client=("127.0.0.1", 50000), base_url="http://localhost:8000")
 
 
 def test_fact_add_edit_delete(pc):

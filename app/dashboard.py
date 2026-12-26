@@ -13,6 +13,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -21,7 +22,7 @@ from pydantic import BaseModel, Field
 from . import memory_tools as mem
 from .pages import LOGIN_HTML
 
-from .util import atomic_write, local_now
+from .util import atomic_write, local_now, read_json, write_json
 
 ROOT = Path(__file__).resolve().parent.parent
 HISTORY_FILE = ROOT / "data" / "chat_history.json"
@@ -35,17 +36,13 @@ MAX_MESSAGES = 300
 # ---------------------------------------------------------------- chat history
 
 def _load() -> dict:
-    if HISTORY_FILE.exists():
-        try:
-            return json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            pass
-    return {"sessions": {}}
+    db = read_json(HISTORY_FILE, {"sessions": {}})
+    db.setdefault("sessions", {})
+    return db
 
 
 def _save(db: dict) -> None:
-    HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(HISTORY_FILE, json.dumps(db, ensure_ascii=False))
+    write_json(HISTORY_FILE, db, indent=None)
 
 
 def _now() -> str:
@@ -456,7 +453,8 @@ def _pin() -> str:
 
 
 def allowed_origins() -> list[str]:
-    raw = os.getenv("ALLOWED_ORIGINS", "https://my-agent-roan-delta.vercel.app,https://my-agent-ui-three.vercel.app,https://my-agent-ui-sunny-16e8.vercel.app")
+    """Other web pages that may call this PC, from ALLOWED_ORIGINS. None by default, and they always need a login."""
+    raw = os.getenv("ALLOWED_ORIGINS", "")
     return [o.strip().rstrip("/") for o in raw.split(",") if o.strip()]
 
 
@@ -510,10 +508,23 @@ def client_ip(request: Request) -> str:
     return h.get("cf-connecting-ip") or (xff[-1] if xff else "") or peer
 
 
+def _own_page(request: Request) -> bool:
+    """True when the request is for localhost by name and does not come from another website's page. Without this, a
+    website open in the PC's browser (or a domain it points at 127.0.0.1) would be let in as the user."""
+    host = request.headers.get("host", "")
+    try:
+        name = urlsplit("//" + host).hostname
+    except ValueError:
+        return False
+    origin = request.headers.get("origin")
+    return name in LOCAL_HOSTS and (origin is None or origin in (f"http://{host}", f"https://{host}"))
+
+
 def is_local(request: Request) -> bool:
+    """The user on this PC, on the app's own page: the only case that needs no login."""
     host = request.client.host if request.client else ""
     proxied = any(h in request.headers for h in ("x-forwarded-for", "cf-connecting-ip", "x-real-ip", "cf-ray"))
-    return host in LOCAL_HOSTS and not proxied
+    return host in LOCAL_HOSTS and not proxied and _own_page(request)
 
 
 def _bearer(request: Request) -> str:

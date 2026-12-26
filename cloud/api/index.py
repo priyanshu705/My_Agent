@@ -537,6 +537,8 @@ def activity(session_id: str = ""):
 # (including the browser automation) and posts the result. Nothing on the PC is exposed to the internet.
 
 PC_ONLINE_SECS = 35
+JOB_TTL = 150  # seconds a command waits for the PC. After that the user is told it did not run, so it must never run.
+JOB_EXPIRED = "Your PC did not pick this up in time, so it was cancelled and will not run. Make sure the PC agent is running and online, then ask again."
 
 
 def pc_online() -> bool:
@@ -558,12 +560,20 @@ class PcProgressIn(BaseModel):
     label: str = Field(default="", max_length=200)
 
 
+def expire_jobs(cutoff: str) -> None:
+    """Close commands the PC never picked up. The status filter means a job is either run or cancelled, never both."""
+    sb("PATCH", "agent_jobs", {"status": "eq.pending", "created_at": f"lte.{cutoff}"},
+       {"status": "done", "result": {"reply": JOB_EXPIRED, "error": "expired"}, "updated_at": now().isoformat()}, prefer="return=minimal")
+
+
 @app.get("/api/pc/poll")
 def pc_poll():
     kv_set("pc_seen", {"t": time.time()})
     end, i = time.time() + 20, 0
+    expire_jobs((now() - timedelta(seconds=JOB_TTL)).isoformat())
     while True:
-        rows = sb("GET", "agent_jobs", {"status": "eq.pending", "order": "id.asc", "limit": "1", "select": "id,session_id,kind,payload"})
+        cutoff = (now() - timedelta(seconds=JOB_TTL)).isoformat()
+        rows = sb("GET", "agent_jobs", {"status": "eq.pending", "created_at": f"gt.{cutoff}", "order": "id.asc", "limit": "1", "select": "id,session_id,kind,payload"})
         if rows:
             j = rows[0]
             got = sb("PATCH", "agent_jobs", {"id": f"eq.{j['id']}", "status": "eq.pending"}, {"status": "running", "updated_at": now().isoformat()})
@@ -635,8 +645,13 @@ def job_status(jid: int):
     j = rows[0]
     if j["status"] != "done":
         age = (now() - datetime.fromisoformat(j["created_at"].replace("Z", "+00:00"))).total_seconds()
-        if j["status"] == "pending" and age > 150:
-            return {"status": "expired", "reply": "Your PC did not pick this up. Make sure the PC agent is running and online."}
+        if j["status"] == "pending" and age > JOB_TTL:
+            expire_jobs((now() - timedelta(seconds=JOB_TTL)).isoformat())
+            again = sb("GET", "agent_jobs", {"id": f"eq.{jid}", "select": "status,result"})
+            j.update(again[0] if again else {})  # cancelled now, or claimed by the PC a moment ago
+    if (j["result"] or {}).get("error") == "expired":
+        return {"status": "expired", "reply": JOB_EXPIRED}
+    if j["status"] != "done":
         if age > 900:
             return {"status": "expired", "reply": "This task took too long and was stopped waiting."}
         return {"status": "running"}

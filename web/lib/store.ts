@@ -208,6 +208,7 @@ export const useStore = create<State>((set, get) => {
           if ("Notification" in window && Notification.permission === "granted") new Notification("Reminder", { body: t });
           void speakReply("Reminder: " + t);
         }
+        for (const t of r.notices || []) get().toast(t, true); // scheduled WhatsApp results, restored data files
       } catch {}
     }, 30000);
   };

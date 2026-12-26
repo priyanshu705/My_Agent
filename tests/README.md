@@ -7,6 +7,7 @@ Run from the project folder (`python tests/test_x.py`). They use mock servers an
 | `test_agent_router.py` | base install | router-first brain, Gemini fallback, tool-call round trips |
 | `test_upgrades.py` (pytest) | base install | reminders in TIMEZONE, memory edit/forget/snooze, booking profile allow-list, weather (mocked), fuzzy file search, tool areas, streaming chat, thinking fallback, Gemini CLI safety |
 | `test_memory_api.py` (pytest) | base install | Memory/Notes/Tasks/Reminders page edits, stale-page 409, other devices need the PIN |
+| `test_security_p0.py` (pytest) | base install (a browser for the page tests, else skipped) | unknown buttons and keys ask first, only the app's own page skips the login, exact WhatsApp recipient, expired phone commands never run, damaged files are restored |
 | `test_cloud.py` (pytest) | base install | cloud backend with a fake Supabase: memory edits, profile allow-list and hand-off to the PC, weather, NDJSON stream, chat summaries |
 | `test_windows.py` (pytest) | Windows | real Notepad open/close, Start Menu, file search, screenshot, shutdown timer + `shutdown /a` (runs on the CI Windows runner; skipped elsewhere) |
 | `test_voice_text.py` (pytest) | base install | replies rewritten for speech (rupees, percent, dates, links), Gemini voice style |

@@ -1,28 +1,22 @@
 """Notes, to-dos, reminders, long-term facts and short summaries of past chats, saved in data/memory.json on the PC."""
 
-import json
 import re
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
-from .util import atomic_write, local_now
+from .util import local_now, read_json, write_json
 
 DATA_FILE = Path(__file__).resolve().parent.parent / "data" / "memory.json"
 _lock = threading.Lock()
 
 
 def _load() -> dict:
-    if DATA_FILE.exists():
-        try:
-            return json.loads(DATA_FILE.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            pass
-    return {"notes": [], "todos": [], "reminders": [], "facts": [], "summaries": []}
+    empty = {"notes": [], "todos": [], "reminders": [], "facts": [], "summaries": []}
+    return {**empty, **read_json(DATA_FILE, empty)}
 
 
 def _save(db: dict) -> None:
-    DATA_FILE.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(DATA_FILE, json.dumps(db, ensure_ascii=False, indent=2))
+    write_json(DATA_FILE, db)
 
 
 def _now() -> str:

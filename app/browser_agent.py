@@ -45,7 +45,7 @@ def enabled() -> bool:
 def check_click(label: str, url: str = "") -> str | None:
     """Return a reason if clicking an element with this label/URL must be left to the user, else None."""
     label = (label or "").strip()
-    if bt.FINAL_RE.search(label):
+    if bt.FINAL_RE.search(label) or bt.STEP_RE.search(label):
         return f'"{label[:60]}" spends money or makes something final'
     if bt.PAYMENT_URL_RE.search(url or "") and _NEXT_STEP_RE.search(label):
         return f'"{label[:60]}" is a step on a payment or checkout page'
@@ -56,6 +56,13 @@ def check_input(hint: str) -> str | None:
     if bt.SENSITIVE_FIELD_RE.search(hint or ""):
         return "this looks like a password, card, OTP or ID field"
     return None
+
+
+def unclear_click(text: str, attrs: dict, tag: str) -> bool:
+    """True for a button we do not recognise. The task may go on another way, but this click is refused."""
+    label = text.strip() or attrs.get("aria-label") or attrs.get("value") or attrs.get("title") or attrs.get("alt") or ""
+    return bt.click_risk(label, "", tag, str(attrs.get("type") or ""), str(attrs.get("href") or ""), str(attrs.get("role") or ""),
+                         "onclick" in attrs or "data-method" in attrs) is not None
 
 
 def check_keys(keys: str, url: str = "") -> str | None:
@@ -142,6 +149,9 @@ def install_guards(tools, guard_state: dict) -> None:
                                    "Stop now and use the done action to tell the user exactly where you stopped; "
                                    "the user will confirm the final step themselves."))
 
+    def refuse(msg: str) -> "ActionResult":
+        return ActionResult(error=f"REFUSED by safety rules: {msg}")  # unlike block(), the task goes on
+
     def wrap(name, guard):
         act = actions.get(name)
         if act is None or getattr(act.function, "_agent_guard", False):
@@ -167,17 +177,35 @@ def install_guards(tools, guard_state: dict) -> None:
             return block("clicking by coordinates is not allowed", "click")
         node = await session.get_element_by_index(idx) if session else None
         why = check_click(_node_text(node) if node else "", url)
-        return block(why, "click") if why else None
+        if why:
+            return block(why, "click")
+        try:
+            text = node.get_all_children_text() or ""
+        except Exception:
+            text = ""
+        attrs = getattr(node, "attributes", None) or {}
+        if node is None or unclear_click(text, attrs, str(getattr(node, "tag_name", "") or getattr(node, "node_name", "")).lower()):
+            return refuse("this button is not known to be harmless. Use a link or a search/filter/add-to-cart button instead, "
+                          "or use done and tell the user which button they need to confirm.")
+        return None
 
     async def g_input(params, session, url):
         idx = getattr(params, "index", None)
         node = await session.get_element_by_index(idx) if (session and idx is not None) else None
         why = check_input(_node_text(node) if node else "")
-        return block(why, "typing") if why else None
+        if why:
+            return block(why, "typing")
+        if re.search(r"[\r\n]", str(getattr(params, "text", "") or "")):
+            return refuse("line breaks press Enter, which could submit a form. Type the text on one line.")
+        return None
 
     async def g_keys(params, session, url):
         why = check_keys(getattr(params, "keys", "") or "", url)
-        return block(why, "keys") if why else None
+        if why:
+            return block(why, "keys")
+        if (getattr(params, "keys", "") or "").strip().lower() not in bt.SAFE_KEYS:
+            return refuse("only Tab, Escape, arrow and page keys are allowed. Click the search button instead of pressing Enter.")
+        return None
 
     async def g_nav(params, session, url):
         target = getattr(params, "url", "") or ""

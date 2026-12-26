@@ -27,7 +27,7 @@ from . import llm_router
 from .approval import ask_text, yes_no
 from .contacts_tools import CONTACT_TOOLS
 from .web_tools import WEB_TOOLS
-from .whatsapp_tools import WHATSAPP_NEEDS_CONFIRMATION, WHATSAPP_TOOLS
+from .whatsapp_tools import WHATSAPP_NEEDS_CONFIRMATION, WHATSAPP_TOOLS, prepare_recipient
 
 
 
@@ -386,11 +386,24 @@ class Agent:
                 p["remaining"].clear()
                 break
             call = p["remaining"][0]
+            who = ""
+            if call.name in WHATSAPP_NEEDS_CONFIRMATION:  # find the exact person first, so the question names them
+                fixed, who, problem = prepare_recipient(dict(call.args or {}))
+                if problem:  # nobody, or several people, match: the AI asks the user instead of guessing
+                    p["remaining"].pop(0)
+                    p["actions"].append({"tool": call.name, "args": dict(call.args or {}), "result": problem})
+                    _emit(emit, {"type": "action", "tool": call.name, "result": problem[:200]})
+                    p["responses"].append(types.Part.from_function_response(name=call.name, response={"result": problem}))
+                    continue
+                call = p["remaining"][0] = types.FunctionCall(id=getattr(call, "id", None), name=call.name, args=fixed)
             if call.name in NEEDS_CONFIRMATION:
                 p["id"] = secrets.token_urlsafe(16)
                 s["pending"] = p
                 args = dict(call.args or {})
                 shown = dict(args)
+                if who:
+                    shown["to"] = who
+                    args = shown
                 if call.name in BROWSER_NEEDS_CONFIRMATION:
                     shown.update(confirm_context(args))
                 if call.name in WINDOWS_MCP_NEEDS_CONFIRMATION:

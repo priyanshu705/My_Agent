@@ -4,14 +4,13 @@ Weather uses Open-Meteo (https://open-meteo.com, free, no API key, CC BY 4.0 dat
 The profile is kept in data/profile.json on the PC and never holds passwords, card numbers, OTPs or ID numbers.
 """
 
-import json
 import re
 import threading
 from pathlib import Path
 
 import httpx
 
-from .util import atomic_write, local_now
+from .util import local_now, read_json, write_json
 
 ROOT = Path(__file__).resolve().parent.parent
 PROFILE_FILE = ROOT / "data" / "profile.json"
@@ -148,11 +147,7 @@ def copy_to_clipboard(text: str) -> str:
 # ---------------- Booking profile ----------------
 
 def _load_profile() -> dict:
-    try:
-        d = json.loads(PROFILE_FILE.read_text(encoding="utf-8"))
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    return read_json(PROFILE_FILE, {})
 
 
 def profile_value(field: str) -> str:
@@ -182,7 +177,7 @@ def save_profile(field: str, value: str) -> str:
             prof[field] = value
         else:
             prof.pop(field, None)
-        atomic_write(PROFILE_FILE, json.dumps(prof, ensure_ascii=False, indent=2))
+        write_json(PROFILE_FILE, prof)
     return f"Saved {field}." if value else f"Removed {field}."
 
 

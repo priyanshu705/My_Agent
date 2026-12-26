@@ -1,10 +1,9 @@
 """Contacts: your own saved list (data/contacts.json) + Google Contacts."""
 
-import json
 import re
 import threading
 from pathlib import Path
-from .util import atomic_write
+from .util import read_json, write_json
 
 CONTACTS_FILE = Path(__file__).resolve().parent.parent / "data" / "contacts.json"
 _lock = threading.Lock()
@@ -21,15 +20,11 @@ def _norm_phone(phone: str) -> str:
 
 
 def _load() -> dict:
-    try:
-        return json.loads(CONTACTS_FILE.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
+    return read_json(CONTACTS_FILE, {})
 
 
 def _save(data: dict):
-    CONTACTS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(CONTACTS_FILE, json.dumps(data, ensure_ascii=False, indent=2))
+    write_json(CONTACTS_FILE, data)
 
 
 def _google_search(name: str) -> list[dict]:

@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field  # noqa: E402
 from . import dashboard, setup_api, tts_edge, tts_gemini, tts_local, wakeword  # noqa: E402
 from .memory_tools import pop_due_reminders  # noqa: E402
 from .pages import no_ui_html  # noqa: E402
-from .util import RateLimiter  # noqa: E402
+from .util import RateLimiter, pop_warnings  # noqa: E402
 from .whatsapp_tools import pop_notices, start_scheduler  # noqa: E402
 
 app = FastAPI(title="My_Agent")
@@ -348,7 +348,7 @@ dashboard.pending_provider = _pending_ask
 
 @app.get("/api/reminders/due")
 def due():
-    return {"due": pop_due_reminders(), "notices": pop_notices()}
+    return {"due": pop_due_reminders(), "notices": pop_notices() + pop_warnings()}
 
 
 def _no_ui():

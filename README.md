@@ -181,6 +181,10 @@ Write a normal Python function with type hints and a docstring in any `*_tools.p
 ## Safety
 
 * The server only listens on `127.0.0.1`, so nobody else on your network can control your PC.
+* Only the app's own page on this PC works without the PIN. Other websites are refused, even in the same browser.
+* On web pages, every button the agent does not recognise as harmless asks you first, and Enter works only in search boxes.
+* WhatsApp questions show the exact contact and number (or chat). If several people match, the agent asks which one.
+* Each data file has a backup (`.bak`). A damaged file is restored from it, kept as `.corrupt-<time>`, and you are told.
 * No files or emails are ever deleted. Cancelling a calendar event and every other risky action needs your confirmation.
 * Keep `.env` private. It is already in `.gitignore`.
 
