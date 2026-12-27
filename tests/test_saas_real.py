@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parent.parent
 RUN = f"{int(time.time() * 100) % 10**8}{os.getpid()}"
 ENV = json.loads(Path(STACK).read_text())
 os.environ.update(ENV, ACCOUNTS="1", SESSION_SECRET="s" * 40, DATA_KEY="data-key", SITE_URL="http://127.0.0.1:3112", GEMINI_API_KEY="k", PROXY_SECRET="proxy-secret",
-                  ADMIN_EMAILS=f"boss{RUN}@example.com", CRON_SECRET="cron-secret-123456", SIGNUPS_PER_HOUR="100000", RAZORPAY_KEY_ID="rid",
+                  ADMIN_EMAILS=f"boss{RUN}@example.com", CRON_SECRET="c" * 20, SIGNUPS_PER_HOUR="100000", RAZORPAY_KEY_ID="rid",
                   RAZORPAY_KEY_SECRET="rs", RAZORPAY_WEBHOOK_SECRET="hook", RAZORPAY_PLAN_PRO="plan_pro", GOOGLE_CLIENT_ID="gid",
                   GOOGLE_CLIENT_SECRET="gs", GOOGLE_REDIRECT_URI="https://app.example.com/api/google/callback")
 spec = importlib.util.spec_from_file_location("cloud_index", ROOT / "cloud/api/index.py")
@@ -560,7 +560,7 @@ def test_an_interrupted_deletion_is_finished_by_the_daily_job(monkeypatch, rzp):
     assert u.get("/api/export").status_code == 401
     monkeypatch.setattr(accounts, "auth_call", real)
     assert web().get("/api/cron").status_code == 401 and web(Authorization="Bearer x").get("/api/cron").status_code == 401
-    assert web(Authorization="Bearer cron-secret-123456").get("/api/cron").json()["ok"]
+    assert web(Authorization="Bearer " + "c" * 20).get("/api/cron").json()["ok"]
     assert c.sb_any("GET", "agent_notes", {"user_id": f"eq.{u.uid}"}) == []
 
 
@@ -576,7 +576,7 @@ def test_a_missed_reminder_arrives_once_by_email(monkeypatch):
     for u, rows in ((away, [("दवा लो\r\nBcc: x@example.com", 5, False), ("not yet", 1, False), ("very old", 3000, False)]), (seen, [("seen", 5, True)]), (off, [("off", 5, False)])):
         c.sb_any("POST", "agent_reminders", None, [{"user_id": u.uid, "text": t, "due_at": ago(m), "delivered": d} for t, m, d in rows])
     off.post("/api/account", json={"email_reminders": False})
-    cron = lambda: web(Authorization="Bearer cron-secret-123456").post("/api/cron/reminders")  # noqa: E731
+    cron = lambda: web(Authorization="Bearer " + "c" * 20).post("/api/cron/reminders")  # noqa: E731
     assert web().post("/api/cron/reminders").status_code == 401
     monkeypatch.setenv("SMTP_PORT", "9")
     assert cron().json()["ok"] is False  # the mail server is down: tried again below

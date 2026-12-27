@@ -83,8 +83,11 @@ jobs:
       - name: Start the stack
         run: |
           mkdir -p "$RUNNER_TEMP/bin"; cd "$RUNNER_TEMP/bin"
-          a=$(docker create public.ecr.aws/supabase/gotrue:v2.188.1); docker cp -L "$a:/usr/local/bin/auth" .; docker cp "$a:/usr/local/etc/auth/migrations" .
-          p=$(docker create public.ecr.aws/supabase/postgrest:v14.1); docker cp -L "$p:/bin/postgrest" .
+          get() {  # the registries limit downloads, so try both, several times
+            for i in 1 2 3 4; do for image in "$@"; do docker pull -q "$image" >&2 && { docker create "$image"; return; }; done; sleep $((i * 15)); done; return 1
+          }
+          a=$(get supabase/gotrue:v2.188.1 public.ecr.aws/supabase/gotrue:v2.188.1); docker cp -L "$a:/usr/local/bin/auth" .; docker cp "$a:/usr/local/etc/auth/migrations" .
+          p=$(get postgrest/postgrest:v14.1 public.ecr.aws/supabase/postgrest:v14.1); docker cp -L "$p:/bin/postgrest" .
           command -v /usr/lib/postgresql/16/bin/initdb || sudo apt-get install -y postgresql-16
           sudo env STACK_DIR=/var/lib/postgresql/ci STACK_OUT="$RUNNER_TEMP/stack" AUTH_BIN="$PWD/auth" AUTH_MIGRATIONS="$PWD/migrations" POSTGREST_BIN="$PWD/postgrest" \
             "$(which python)" "$GITHUB_WORKSPACE/tests/stack/stack.py" up
