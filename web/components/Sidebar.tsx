@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { Bell, Brain, LayoutDashboard, ListChecks, LogOut, MessageSquare, Plug, Plus, Settings as Cog, StickyNote, Trash2, Workflow, X, type LucideIcon } from "lucide-react";
+import { Bell, Brain, LayoutDashboard, ListChecks, LogOut, MessageSquare, ShieldCheck, UserRound, Plug, Plus, Settings as Cog, StickyNote, Trash2, Workflow, X, type LucideIcon } from "lucide-react";
 import { isThisPc, useStore } from "@/lib/store";
 import type { View } from "@/lib/types";
 import { Button, Dialog, cn, useFocusTrap } from "./ui";
@@ -10,7 +10,8 @@ export const NAV: { group: string; items: { id: View; label: string; Icon: Lucid
   { group: "Productivity", items: [{ id: "notes", label: "Notes", Icon: StickyNote }, { id: "tasks", label: "Tasks", Icon: ListChecks }, { id: "reminders", label: "Reminders", Icon: Bell }, { id: "memory", label: "Memory", Icon: Brain }] },
   { group: "System", items: [{ id: "integrations", label: "Integrations", Icon: Plug }, { id: "settings", label: "Settings", Icon: Cog }] },
 ];
-export const VIEW_LABEL: Record<View, string> = Object.fromEntries(NAV.flatMap((g) => g.items.map((i) => [i.id, i.label]))) as Record<View, string>;
+const ACCOUNT_ITEM = { id: "account" as View, label: "Account", Icon: UserRound }, ADMIN_ITEM = { id: "admin" as View, label: "Administration", Icon: ShieldCheck };
+export const VIEW_LABEL: Record<View, string> = Object.fromEntries([...NAV.flatMap((g) => g.items), ACCOUNT_ITEM, ADMIN_ITEM].map((i) => [i.id, i.label])) as Record<View, string>;
 
 export function useIsDesktop() {
   const [d, setD] = useState(true);
@@ -47,7 +48,7 @@ export default function Sidebar() {
             <div key={g.group}>
               <p className="mb-1 px-2 text-[11px] font-semibold uppercase tracking-wider text-sidebar-muted">{g.group}</p>
               <ul className="space-y-0.5">
-                {g.items.map(({ id, label, Icon }) => (
+                {(g.group === "System" && cfg.accounts ? [...g.items, ACCOUNT_ITEM, ...(cfg.admin ? [ADMIN_ITEM] : [])] : g.items).map(({ id, label, Icon }) => (
                   <li key={id}>
                     <button type="button" onClick={() => go(id)} aria-current={view === id ? "page" : undefined}
                       className={cn("flex min-h-[44px] w-full items-center gap-3 rounded-lg px-3 text-sm transition-colors", view === id ? "bg-sidebar-2 font-medium text-white shadow-[inset_3px_0_0_rgb(var(--sidebar-text))]" :"hover:bg-sidebar-2/60 hover:text-white")}>
@@ -76,7 +77,7 @@ export default function Sidebar() {
         </nav>
 
         <div className="mt-2 space-y-1 border-t border-white/10 pt-3">
-          <p className="flex items-center gap-2 px-3 pb-1 text-xs"><i aria-hidden className={cn("h-2 w-2 rounded-full", online ? "bg-success" : "bg-danger")} /><span>{status}</span></p>
+          <p className="flex items-center gap-2 px-3 pb-1 text-xs"><i aria-hidden className={cn("h-2 w-2 rounded-full", !online ? "bg-danger" : mode === "local" || pcOnline ? "bg-success" : "bg-sidebar-muted")} /><span>{status}</span></p>
           {!isThisPc(mode) && <button type="button" onClick={() => void logout()} className="flex min-h-[44px] w-full items-center gap-2.5 rounded-lg px-3 text-sm hover:bg-sidebar-2/60 hover:text-white"><LogOut size={16} aria-hidden /> Sign out · {name}</button>}
         </div>
       </aside>

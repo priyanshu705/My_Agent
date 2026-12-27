@@ -1,7 +1,7 @@
 # Updating safely
 
 1. **Before:** Settings, "Copy of your data", Download.
-2. **Cloud:** if `cloud/migrations` has a new file, run it in Supabase first. Merging to `main` deploys both Vercel projects.
+2. **Cloud:** if `cloud/migrations` has a new file, run it in Supabase first. Merging to `main` deploys both Vercel projects. `20270101_accounts.sql` is only needed for the service with accounts (`docs/SAAS_SETUP.md`); the single-user version works with and without it.
 3. **PC:** close the agent, `git pull` (or unpack the ZIP over the folder; `.env` and `data\` stay), start `run.bat`, then run `selftest.bat`.
 4. **Check:** sign in from the phone, send "Notepad kholo", and send yourself a WhatsApp.
 

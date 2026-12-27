@@ -21,7 +21,7 @@ export type Settings = {
 };
 export type UiState = "idle" | "listening" | "thinking" | "speaking";
 export type VoiceIssue = "denied" | "unavailable" | "error" | null;
-export type View = "overview" | "chat" | "automation" | "notes" | "tasks" | "reminders" | "memory" | "integrations" | "settings";
+export type View = "overview" | "chat" | "automation" | "notes" | "tasks" | "reminders" | "memory" | "integrations" | "settings" | "account" | "admin";
 export type Mode = "local" | "cloud";
 
 /** Non-secret integration flags reported by the PC backend (/api/config). Absent on the cloud backend. */
@@ -30,6 +30,7 @@ export type IntegrationFlags = {
   wake_engine_enabled?: boolean; wake_engine_running?: boolean; wake_engine_error?: string;
 };
 export type Cfg = {
+  accounts?: boolean; admin?: boolean;
   user_name?: string; agent_name?: string; wake_word?: string; wake_engine?: string; recognition_lang?: string;
   google_ready?: boolean; google_connected?: boolean; needs_setup?: string[]; has_key?: boolean; demo?: boolean;
   local_tts?: boolean; voice_engine?: string;model?: string; integrations?: IntegrationFlags; tunnel_url?: string; phone_url?: string;

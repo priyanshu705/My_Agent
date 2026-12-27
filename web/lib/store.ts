@@ -45,7 +45,10 @@ export function applyTheme(theme: Theme) {
 type Toast = { id: string; text: string; sticky?: boolean };
 type Dash = { todos: Todo[]; notes: Note[]; reminders: Reminder[]; calendar: CalEvent[]; mail: Mail[]; calendarConnected: boolean; mailConnected: boolean; calendarError: boolean; mailError: boolean; whatsappSession: boolean | null; battery: { percent: number; plugged: boolean } | null };
 
+const NO_DASH: Dash = { todos: [], notes: [], reminders: [], calendar: [], mail: [], calendarConnected: false, mailConnected: false, calendarError: false, mailError: false, whatsappSession: null, battery: null };
+
 interface State {
+  accounts: boolean; recovery: string; useToken(token: string): Promise<void>;
   ready: boolean; authed: boolean; loggingIn: boolean; loginError: string;
   mode: Mode; online: boolean; checkedAt: number;
   cfg: Cfg;
@@ -322,10 +325,10 @@ export const useStore = create<State>((set, get) => {
   };
 
   return {
-    ready: false, authed: false, loggingIn: false, loginError: "", mode: "local", online: true, checkedAt: 0, cfg: {},
+    accounts: false, recovery: "", ready: false, authed: false, loggingIn: false, loginError: "", mode: "local", online: true, checkedAt: 0, cfg: {},
     settings: DEFAULT_SETTINGS, sessions: [], sid: "", msgs: [], ui: "idle", busy: false, activity: IDLE_ACT, interim: "", voiceStatus: "",
     voiceIssue: null, wakeActive: false, wakeNote: "",
-    dash: { todos: [], notes: [], reminders: [], calendar: [], mail: [], calendarConnected: false, mailConnected: false, calendarError: false, mailError: false, whatsappSession: null, battery: null },
+    dash: NO_DASH,
     pcOnline: false, toasts: [], confirmError: "",convoActive: false, memory: null, memoryUnsupported: false, draft: "", view: "overview", sidebarOpen: false,
     set: (p) => set(p as any),
     syncWake,
@@ -361,7 +364,7 @@ export const useStore = create<State>((set, get) => {
 
     refreshStatus: async () => {
       let mode: Mode = typeof location !== "undefined" && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) ? "local" : "cloud";
-      try { const p = await api<{ ok?: boolean; cloud?: boolean }>("/api/ping", { timeout: 8000 }); mode = p.cloud ? "cloud" : "local"; set({ online: true }); }
+      try { const p = await api<{ ok?: boolean; cloud?: boolean; accounts?: boolean }>("/api/ping", { timeout: 8000 }); mode = p.cloud ? "cloud" : "local"; set({ online: true, accounts: !!p.accounts }); }
       catch (e) { if (!(e instanceof AuthError)) set({ online: false }); }
       try { const cfg = await api<Cfg>("/api/config", { timeout: 15000 }); set({ cfg }); } catch {}
       set({ mode, checkedAt: Date.now() });
@@ -376,6 +379,22 @@ export const useStore = create<State>((set, get) => {
       setAuthLostHandler(() => { gen++; stopJob(); stopTimers(); stopWakeLoops(); voice.stop(); voice.stopListening(); setToken(""); set({ authed: false, loginError: "Your session expired. Please sign in again.", busy: false, ui: "idle" }); stopActivity(); });
       set({ settings, sid });
       await get().refreshStatus();
+      if (get().accounts && /access_token=|error_description=/.test(location.hash)) {
+        // back from a link in an email. Take the proof out of the address at once, so it is not in the history.
+        const h = new URLSearchParams(location.hash.slice(1)); history.replaceState(null, "", location.pathname);
+        const proof = h.get("access_token") || "";
+        setToken(""); // the link decides who is signed in, not an older sign-in in this browser
+        if (!proof) set({ loginError: "This link has expired or was already used. Please ask for a new one." });
+        else if (h.get("type") === "recovery") { set({ recovery: proof, ready: true }); return; }
+        else {
+          try {
+            const d = await api<{ token: string; need_password?: boolean }>("/api/auth/exchange", { method: "POST", json: { access_token: proof, claim: (() => { try { return localStorage.getItem("claim") || ""; } catch { return ""; } })() }, timeout: 20000 });
+            if (d.need_password) { set({ recovery: proof, ready: true }); return; }
+            setToken(d.token); try { localStorage.removeItem("claim"); } catch {}
+          }
+          catch (e: any) { set({ loginError: e?.message || "Please sign in." }); }
+        }
+      }
       if (getToken()) {
         try { await api("/api/sessions", { timeout: 15000 }); set({ authed: true }); } catch (e) { if (!(e instanceof AuthError)) set({ authed: true }); }
       } else {
@@ -394,17 +413,24 @@ export const useStore = create<State>((set, get) => {
       set({ loggingIn: true, loginError: "" });
       try {
         const d = await api<{ token: string }>("/api/login", { method: "POST", json: { pin }, timeout: 20000 });
-        setToken(d.token); set({ authed: true, loggingIn: false });
-        voice.unlock();
-        await get().openSession(get().sid); void get().refreshDash(); void get().refreshStatus();
-        startTimers();
+        set({ loggingIn: false }); await get().useToken(d.token);
       } catch (e: any) { set({ loggingIn: false, loginError: e?.message || "Sign-in failed." }); }
+    },
+    useToken: async (token) => {
+      setToken(token); set({ authed: true });
+      voice.unlock();
+      await get().openSession(get().sid || uid()); void get().refreshDash(); void get().refreshStatus();
+      startTimers();
     },
     logout: async () => {
       // The server must end the sign-in too: it also keeps a cookie that this page cannot delete.
       let ended = true;
       try { await api("/api/logout", { method: "POST", timeout: 10000 }); } catch (e) { ended = e instanceof AuthError; }
-      gen++; reqId++; setToken(""); voice.stop(); voice.stopListening(); stopActivity(); stopJob(); stopTimers(); stopWakeLoops(); set({ authed: false, msgs: [], convoActive: false, busy: false, ui: "idle", view: "overview",
+      gen++; reqId++; setToken(""); voice.stop(); voice.stopListening(); stopActivity(); stopJob(); stopTimers(); stopWakeLoops();
+      // the next person at this browser must not find anything of this one
+      try { localStorage.removeItem("sid"); localStorage.removeItem("seenReminders"); } catch {}
+      set({ sid: "", sessions: [], memory: null, toasts: [], cfg: {}, activity: IDLE_ACT, draft: "", confirmError: "", pcOnline: false, dash: NO_DASH });
+      set({ authed: false, msgs: [], convoActive: false, busy: false, ui: "idle", view: "overview",
         loginError: ended ? "" : "The server could not be reached, so this device may still be signed in. Connect and sign out again." });
     },
 

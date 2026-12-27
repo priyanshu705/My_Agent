@@ -282,7 +282,7 @@ def test_pc_and_cloud_agree():
             assert cloud._holds_card_or_id(f, v) == daily_tools._holds_card_or_id(f, v)
     pc_paths, cloud_paths = main.app.openapi()["paths"], cloud.app.openapi()["paths"]
     ui = (ROOT / "web/lib/store.ts").read_text(encoding="utf-8")
-    used = set(re.findall(r'"(/api/[a-z_/]+?)/?["?]', ui)) - {"/api/jobs", "/api/google/start", "/api/cancel", "/api/wake"}  # one-sided by design
+    used = set(re.findall(r'"(/api/[a-z_/]+?)/?["?]', ui)) - {"/api/jobs", "/api/google/start", "/api/cancel", "/api/wake", "/api/auth/exchange"}  # one-sided by design
     for path in used:
         assert any(p.startswith(path) for p in pc_paths) and any(p.startswith(path) for p in cloud_paths), path
     assert len(used) > 12
@@ -449,3 +449,30 @@ def test_router_answers_are_read_strictly(monkeypatch):
     assert lr.generate(hi, "sys", [mem.add_note]).text == "hello" and seen[0]["tools"][0]["function"]["parameters"]["required"] == ["text"]
     assert [lr.generate(hi, "sys", []) for _ in range(3)] == [None] * 3 and len(seen) == 4
     assert lr.generate(hi, "sys", []) is None and len(seen) == 4  # resting after a connection failure
+
+
+def test_owner_filter_is_never_dropped_because_of_a_passing_problem(monkeypatch):
+    import httpx
+    monkeypatch.setenv("SUPABASE_SERVICE_KEY", "k")
+    monkeypatch.setenv("SUPABASE_URL", "http://db.example.com")
+    for answer, expected in ((httpx.Response(500, text="x"), "error"), (httpx.Response(400, text="no such column"), False), (httpx.Response(200, json=[]), True)):
+        monkeypatch.setattr(cloud, "_users", {"yes": False, "at": 0.0})
+        monkeypatch.setattr(cloud._http, "request", lambda *a, _r=answer, **k: _r)
+        if expected == "error":
+            with pytest.raises(cloud.HTTPException):
+                cloud.has_users()
+        else:
+            assert cloud.has_users() is expected
+
+
+def test_gemini_signature_survives_the_router_format():
+    from app import llm_router as lr
+    call = {"id": "1", "function": {"name": "f", "arguments": "{}"}, "extra_content": {"google": {"thought_signature": "c2ln"}}}
+    assert lr._signature(call) == b"sig" and lr._signature({"id": "1"}) is None and lr._signature({"extra_content": None}) is None
+
+
+def test_vercel_reaches_the_app_and_publishes_only_the_public_folder():
+    """Seen with `vercel build`: without these two, every /api address is a 404 and the source files can be downloaded."""
+    import json
+    assert json.loads((ROOT / "cloud/vercel.json").read_text())["framework"] == "fastapi"
+    assert [f.name for f in (ROOT / "cloud/public").iterdir()] == ["index.html"]

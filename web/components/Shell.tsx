@@ -14,6 +14,8 @@ import Automation from "./Automation";
 import { Notes, Tasks, Reminders, MemoryView } from "./Productivity";
 import Integrations from "./Integrations";
 import Settings from "./Settings";
+import Account from "./Account";
+import Admin from "./Admin";
 import { Badge, IconButton, OfflineBanner, cn } from "./ui";
 
 export function useStatus() {
@@ -56,6 +58,8 @@ export default function Shell() {
             {view === "memory" && <MemoryView />}
             {view === "integrations" && <Integrations />}
             {view === "settings" && <Settings />}
+            {view === "account" && <Account />}
+            {view === "admin" && <Admin />}
           </div>
         </main>
       </div>

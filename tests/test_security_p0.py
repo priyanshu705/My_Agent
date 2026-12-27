@@ -252,7 +252,7 @@ def jobs(monkeypatch):
     monkeypatch.setenv("ACCESS_PIN", "123456")
     monkeypatch.setattr(cloud, "sb", db)
     monkeypatch.setattr(cloud, "rate_ok", lambda *a: True)
-    monkeypatch.setitem(cloud._side_work, "at", 0.0)
+    monkeypatch.setattr(cloud, "_side_work", {})
     clock = iter(range(0, 10**6, 30))
     monkeypatch.setattr(cloud.time, "sleep", lambda s: next(clock))
     api = TestClient(cloud.app, headers={"Authorization": "Bearer " + cloud.make_token()})

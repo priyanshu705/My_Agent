@@ -19,7 +19,7 @@ export async function apiRaw(path: string, opts: Opts = {}): Promise<Response> {
   const timer = setTimeout(() => ctrl.abort(), timeout);
   try {
     const r = await fetch(path, { ...rest, headers: h, body, signal: opts.signal ?? ctrl.signal, cache: "no-store" });
-    if (r.status === 401 && path !== "/api/login") { onAuthLost?.(); throw new AuthError("Your session expired. Please sign in again."); }
+    if (r.status === 401 && path !== "/api/login" && !path.startsWith("/api/auth/")) { onAuthLost?.(); throw new AuthError("Your session expired. Please sign in again."); }
     return r;
   } finally { clearTimeout(timer); }
 }

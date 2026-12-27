@@ -12,6 +12,8 @@ Run from the project folder (`python tests/test_x.py`). They use mock servers an
 | `test_security_p2.py` (pytest) | base install (a browser for one test, else skipped) | sign-out really ends a sign-in, unencrypted access, reminders are never lost, late or interrupted WhatsApp messages, delivery check, all-day events, phone job results, card numbers, data copies, the cloud's time limit, database address |
 | `test_production.py` (pytest) | base install | size limits, restarts, old questions, deleted chats, clean-up, the phone relay from start to finish, Gmail and Calendar tools, and that the PC and cloud versions follow the same rules |
 | `test_cloud.py` (pytest) | base install | cloud backend with a fake Supabase: memory edits, profile allow-list and hand-off to the PC, weather, NDJSON stream, chat summaries |
+| `test_saas_real.py` (pytest) | a real Supabase stack (`tests/stack/stack.py`), else skipped | the service with accounts: sign-up, sign-in, separate data, paired PCs, limits, payments, deletion, administration |
+| `web/e2e/saas.js` | the same stack, a browser | the whole way of a customer, from sign-up to deletion |
 | `test_windows.py` (pytest) | Windows | real Notepad open/close, Start Menu, file search, screenshot, shutdown timer + `shutdown /a` (runs on the CI Windows runner; skipped elsewhere) |
 | `test_voice_text.py` (pytest) | base install | replies rewritten for speech (rupees, percent, dates, links), Gemini voice style |
 | `test_bu.py` | `requirements-extra.txt` + Chromium | browser-use guards: final/pay buttons, password fields, domains |

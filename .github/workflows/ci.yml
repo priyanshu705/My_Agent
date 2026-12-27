@@ -70,6 +70,26 @@ jobs:
       - run: npm run build
       - run: npm run build:local
 
+  accounts:
+    # The service with accounts, against the real Postgres, PostgREST and Supabase Auth
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements-dev.txt -c constraints.txt && pip install -r cloud/requirements.txt aiosmtpd pyjwt
+      - name: Start the stack
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"; cd "$RUNNER_TEMP/bin"
+          a=$(docker create public.ecr.aws/supabase/gotrue:v2.188.1); docker cp -L "$a:/usr/local/bin/auth" .; docker cp "$a:/usr/local/etc/auth/migrations" .
+          p=$(docker create public.ecr.aws/supabase/postgrest:v14.1); docker cp -L "$p:/bin/postgrest" .
+          command -v /usr/lib/postgresql/16/bin/initdb || sudo apt-get install -y postgresql-16
+          sudo env STACK_DIR=/var/lib/postgresql/ci STACK_OUT="$RUNNER_TEMP/stack" AUTH_BIN="$PWD/auth" AUTH_MIGRATIONS="$PWD/migrations" POSTGREST_BIN="$PWD/postgrest" \
+            "$(which python)" "$GITHUB_WORKSPACE/tests/stack/stack.py" up
+      - run: SAAS_STACK="$RUNNER_TEMP/stack/env.json" pytest -q tests/test_saas_real.py
+
   optional-features:
     # The safety rules of the browser agent (against a fake shop) and of desktop control (against a fake server)
     runs-on: ubuntu-latest

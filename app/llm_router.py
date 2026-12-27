@@ -7,6 +7,7 @@ Env (in .env):  LLM_ROUTER_URL=https://<your-router>.onrender.com/v1   LLM_ROUTE
 Optional:       LLM_ROUTER_MODEL=auto   LLM_ROUTER_TIMEOUT=40
 """
 
+import base64
 import inspect
 import json
 import os
@@ -68,6 +69,8 @@ def to_messages(contents, system: str) -> list[dict]:
                     pending.append(cid)
                     calls.append({"id": cid, "type": "function",
                                   "function": {"name": fc.name, "arguments": json.dumps(dict(fc.args or {}), default=str)}})
+                    if getattr(p, "thought_signature", None):
+                        calls[-1]["extra_content"] = {"google": {"thought_signature": base64.b64encode(p.thought_signature).decode()}}
             m = {"role": "assistant", "content": text or None}
             if calls:
                 m["tool_calls"] = calls
@@ -87,6 +90,14 @@ def to_messages(contents, system: str) -> list[dict]:
     return msgs
 
 
+def _signature(tool_call: dict) -> bytes | None:
+    """Gemini's proof of its own reasoning. It must be sent back unchanged with the call, or Gemini refuses the next step."""
+    try:
+        return base64.b64decode(tool_call["extra_content"]["google"]["thought_signature"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 # ---------- OpenAI response -> object shaped like genai's response ----------
 def from_response(d: dict):
     msg = ((d.get("choices") or [{}])[0].get("message")) or {}
@@ -101,7 +112,7 @@ def from_response(d: dict):
             args = {"_malformed_arguments": True}  # makes the tool call fail validation instead of running with {}
         fc = types.FunctionCall(name=f.get("name", ""), args=args if isinstance(args, dict) else {"_malformed_arguments": True}, id=tc.get("id"))
         fcalls.append(fc)
-        parts.append(types.Part(function_call=fc))
+        parts.append(types.Part(function_call=fc, thought_signature=_signature(tc)))
     if not parts:
         return None
     content = types.Content(role="model", parts=parts)

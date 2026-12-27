@@ -164,6 +164,7 @@ app/
 web/               Web UI (Next.js: overview, chat, voice, automation, notes/tasks/reminders/memory, integrations, settings; light/dark). run.bat builds it once into web/out and the agent serves it
   selftest.py      Feature check for your PC (selftest.bat)
 cloud/             Cloud version on Vercel (cloud/api/index.py) + Supabase tables (cloud/migrations)
+cloud/saas/        Accounts, plans and payments, for running it as a service (docs/SAAS_SETUP.md)
 run.bat            One-click start on Windows
 selftest.bat       Checks every feature on this PC: PASS / FAIL / SKIP
 setup_google.bat   One-time Google login for Gmail + Calendar

@@ -23,6 +23,7 @@ load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 CLOUD_URL = os.getenv("CLOUD_URL", "").rstrip("/")
 CLOUD_PIN = os.getenv("CLOUD_PIN", "")
+CLOUD_TOKEN = os.getenv("CLOUD_TOKEN", "")  # from connect_pc.bat, for a service with accounts; then no PIN is needed
 MAX_REPLY = 7900  # the cloud accepts 8000 characters
 
 
@@ -30,12 +31,17 @@ def log(msg: str) -> None:
     print(time.strftime("%H:%M:%S"), msg, flush=True)
 
 
+class Disconnected(RuntimeError):
+    """The account removed this PC: trying again cannot help."""
+
+
 class Relay:
-    def __init__(self, base: str, pin: str, agent, stop: threading.Event | None = None):
+    def __init__(self, base: str, pin: str, agent, stop: threading.Event | None = None, token: str = ""):
         if not base.startswith(("https://", "http://localhost", "http://127.0.0.1")):
             raise SystemExit("CLOUD_URL must be an https:// address (or localhost for tests).")
         self.base, self.pin, self.agent = base, pin, agent
-        self.token = ""
+        self.device_token = token
+        self.token = token
         self.http = httpx.Client(timeout=httpx.Timeout(40.0, connect=15.0))
         self.stop = stop or threading.Event()
         self.sid = ""
@@ -43,6 +49,8 @@ class Relay:
 
     # ---- auth / http
     def login(self) -> None:
+        if self.device_token:
+            raise Disconnected("This PC is no longer connected to your account. Create a new code on the account page and run connect_pc.bat.")
         r = self.http.post(self.base + "/api/login", json={"pin": self.pin})
         if r.status_code == 429:
             raise RuntimeError("Cloud login is locked for a while after failed attempts. Check CLOUD_PIN.")
@@ -119,7 +127,8 @@ class Relay:
 
     def loop(self) -> None:
         log(f"Connecting to {self.base} …")
-        self.login()
+        if not self.device_token:
+            self.login()
         log("Connected. Waiting for commands from your phone. (Ctrl+C to stop)")
         backoff = 1
         while not self.stop.is_set():
@@ -140,6 +149,10 @@ class Relay:
                 res = self.run_job(job)
                 self.send_result(res)
                 log(f"Job #{job['id']} done" + (" (waiting for your confirmation)" if res.get("confirm") else ""))
+            except Disconnected as e:
+                log(str(e))
+                notify(str(e), "My Agent")
+                return
             except (httpx.HTTPError, RuntimeError) as e:
                 log(f"Connection problem: {e}. Retrying in {backoff}s")
                 self.stop.wait(backoff)
@@ -147,11 +160,11 @@ class Relay:
 
 
 def main() -> None:
-    if not CLOUD_URL or not CLOUD_PIN:
-        sys.exit("Set CLOUD_URL and CLOUD_PIN in your .env file first (see docs/REAL_SETUP.md).")
+    if not CLOUD_URL or not (CLOUD_PIN or CLOUD_TOKEN):
+        sys.exit("Run connect_pc.bat first, or set CLOUD_URL and CLOUD_PIN in your .env file (see docs/REAL_SETUP.md).")
     from .main import agent as get_agent
     try:
-        Relay(CLOUD_URL, CLOUD_PIN, get_agent()).loop()
+        Relay(CLOUD_URL, CLOUD_PIN, get_agent(), token=CLOUD_TOKEN).loop()
     except KeyboardInterrupt:
         log("Stopped.")
 

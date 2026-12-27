@@ -2,10 +2,16 @@
 import { useEffect, useState } from "react";
 import { ArrowRight, Lock } from "lucide-react";
 import { useStore } from "@/lib/store";
+import AuthForm from "./AuthForm";
 import Orb from "./Orb";
 import { Button, Card } from "./ui";
 
 export default function Login() {
+  const accounts = useStore((s) => s.accounts);
+  return accounts ? <AuthForm /> : <PinForm />;
+}
+
+function PinForm() {
   const { login, loggingIn, loginError } = useStore();
   const [pin, setPin] = useState("");
   const [secure, setSecure] = useState(false);

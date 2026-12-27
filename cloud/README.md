@@ -1,11 +1,11 @@
 # My_Agent cloud (Vercel)
 
-Vercel project settings: Root Directory = `cloud`, Framework = Other.
+Vercel project settings: Root Directory = `cloud`. The framework (FastAPI) is set in `vercel.json`: with "Other", Vercel answers every `/api/...` address with 404.
 Environment variables: GEMINI_API_KEY, SUPABASE_URL, SUPABASE_SERVICE_KEY, ACCESS_PIN (6+ chars).
 `SUPABASE_URL` can only be left out with an older service key that starts with `eyJ`. `/api/health` (signed in) says whether the database answers.
 Optional: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET.
 
-This project is API-only. The UI is the Next.js app in `web/` (deploy it as its own Vercel project; `API_URL` points it at this one). `index.html` here just redirects there.
+This project is API-only. The UI is the Next.js app in `web/` (deploy it as its own Vercel project; `API_URL` points it at this one). `public/index.html` just redirects there. Only files in `public/` can be downloaded from the website; keep that folder, or Vercel publishes the source code too.
 
 ## Database (Supabase)
 
